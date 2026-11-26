@@ -34,13 +34,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grote
 .lat.warn{color:#ffb347}
 @media(max-width:600px){#engT{display:none}}
 .bt{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;gap:18px;overflow:hidden;-webkit-mask-image:linear-gradient(transparent,#000 40px);mask-image:linear-gradient(transparent,#000 40px)}
-.seg{display:flex;flex-direction:column;gap:6px}
-.src{font-size:max(15px,calc(var(--cap)*.48));color:var(--bMute);margin:0;line-height:1.4}
-.src.partial{font-style:italic;color:#d2d2cc}
-.tr{font-size:min(var(--cap),9vw);line-height:1.25;margin:0;font-weight:500;text-wrap:pretty}
-.tr.fixing{color:#cfcfc9}
-.prev .src{font-size:max(13px,calc(var(--cap)*.36))}
-.prev .tr{font-size:min(calc(var(--cap)*.6),6vw);color:#a9a9a3;font-weight:400}
+.roll{display:flex;flex-direction:column;gap:.55em;font-size:min(var(--cap),9vw);line-height:1.42;font-weight:500}
+.para{margin:0;text-wrap:pretty}
+.para .fix{color:#b9b9b3}
+.para.ph{color:var(--bMute);font-weight:400}
+.heard{margin:0;font-size:max(14px,calc(var(--cap)*.42));color:var(--bMute);font-style:italic;line-height:1.4}
 .ctrl{display:flex;flex-wrap:wrap;gap:12px 14px;align-items:flex-end;margin-top:16px}
 .field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute)}
 select,input,textarea,button{font:inherit;font-size:16px;color:inherit}
@@ -80,8 +78,7 @@ h2{font-size:20px;margin:0}
 textarea{width:100%;min-height:120px;resize:vertical;line-height:1.5}
 input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
 .sub{position:fixed;inset:0;background:#000;color:#fff;z-index:50;display:flex;flex-direction:column;padding:80px clamp(24px,5vw,80px) clamp(28px,6vh,72px);overflow:hidden}
-.sub .cur .src{font-size:max(18px,calc(var(--cap)*.62))}.sub .cur .tr{font-size:min(calc(var(--cap)*1.5),11vw)}
-.sub .prev .tr{font-size:min(calc(var(--cap)*.9),7vw)}
+.sub .roll{font-size:min(calc(var(--cap)*1.3),10vw)}.sub .heard{font-size:max(16px,calc(var(--cap)*.55))}
 .bar{position:absolute;top:16px;right:16px;left:16px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
 .dk{background:#1f1f1e;color:#f4f4f1;border-color:#444}.dk.on{background:var(--hi);color:#111;border-color:var(--hi)}
 </style>
@@ -96,10 +93,7 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
   <div class="board">
    <span class="chip l" id="chip"><span class="dot"></span><span id="chipT">待命</span></span>
    <span class="chip r"><span id="engT"></span><span class="lat" id="latT" title="從辨識出文字到譯文出現所花的時間（最近幾次平均）"></span></span>
-   <div class="bt">
-    <div class="seg prev" id="bP"><p class="src"></p><p class="tr"></p></div>
-    <div class="seg cur" id="bC"><p class="src"></p><p class="tr"></p></div>
-   </div>
+   <div class="bt"><div class="roll" id="bRoll" aria-live="polite"></div><p class="heard" id="bHeard" hidden></p></div>
   </div>
   <div class="ctrl">
    <label class="field">語言 A<select id="langA"></select></label>
@@ -135,6 +129,7 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
     <h3>即時修正</h3>
     <label class="toggle"><input type="checkbox" id="liveFix">邊講邊翻譯，講完再修正</label>
     <p style="margin:6px 0 0">講話時譯文會跟著出現（顏色較淡），一句講完會用完整句子重翻一次，換成正式譯文。關掉的話，只在每句講完後才翻譯。</p>
+    <label class="toggle" style="margin-top:6px"><input type="checkbox" id="showSrc">字幕下方顯示正在辨識的原文</label>
    </div>
    <div class="panel">
     <h3>翻譯引擎</h3>
@@ -176,10 +171,7 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
   <button class="btn sm dk" id="subPlus" type="button" aria-label="放大字體">A+</button>
   <button class="btn sm dk" id="subClose" type="button">關閉（Esc）</button>
  </div>
- <div class="bt">
-  <div class="seg prev" id="sP"><p class="src"></p><p class="tr"></p></div>
-  <div class="seg cur" id="sC"><p class="src"></p><p class="tr"></p></div>
- </div>
+ <div class="bt"><div class="roll" id="sRoll"></div><p class="heard" id="sHeard" hidden></p></div>
 </div>
 
 <script>
@@ -201,7 +193,7 @@ langA.innerHTML=opts;langB.innerHTML=opts;
 langA.value=store.get('a','zh-TW');langB.value=store.get('b','en');
 if(langA.value===langB.value)langB.value=langA.value==='en'?'zh-TW':'en';
 gloss.value=store.get('gloss','');email.value=store.get('email','');engine.value=store.get('engine','auto');
-$('#liveFix').checked=store.get('live','1')==='1';
+$('#liveFix').checked=store.get('live','1')==='1';$('#showSrc').checked=store.get('src','0')==='1';
 let cap=+store.get('size','38')||38;
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const hasBuiltin='Translator' in self;
@@ -252,16 +244,22 @@ function upd(it){const li=feed.querySelector(`li[data-id="${it.id}"]`);if(li)fil
 feed.addEventListener('click',e=>{const id=e.target&&e.target.dataset&&e.target.dataset.retry;if(!id)return;const it=items.find(x=>String(x.id)===id);if(it){it.st='wait';upd(it);enqueue(it)}});
 
 /* ---------- caption board ---------- */
-function setSeg(id,it,placeholder){
- const el=$(id);if(!it&&!placeholder){el.hidden=true;return}el.hidden=false;
- const s=el.querySelector('.src'),t=el.querySelector('.tr');
- if(!it){s.textContent='';t.textContent=placeholder;t.classList.remove('fixing');return}
- s.textContent=it.src;s.classList.toggle('partial',it.st==='live');
- t.textContent=it.st==='err'?it.err:(it.tr||'…');t.classList.toggle('fixing',it.st!=='ok'&&it.st!=='err');
+const CJK=c=>c.startsWith('zh')||c==='ja';
+function renderRoll(el){
+ const vis=items.slice(-40),frag=document.createDocumentFragment();let p=null,prev=null;
+ for(const it of vis){
+  const txt=it.st==='err'?'':(it.tr||'');
+  if(!txt&&it.st!=='live'&&it.st!=='wait'&&it.st!=='run')continue;
+  if(!p||prev.side!==it.side||it.t-prev.t>15000){p=document.createElement('p');p.className='para';frag.append(p)}
+  else if(!CJK(langOf(other(it.side)).c))p.append(' ');
+  const sp=document.createElement('span');sp.textContent=txt||'…';if(it.st!=='ok')sp.className='fix';p.append(sp);prev=it;
+ }
+ if(!p){const ph=document.createElement('p');ph.className='para ph';ph.textContent='按「開始收音」直接講，翻譯會接續顯示在這裡';frag.append(ph)}
+ el.replaceChildren(frag);
 }
 function renderLive(){
- const v=items.slice(-2);const c=v[v.length-1]||null,p=v.length>1?v[0]:null;
- for(const k of ['b','s']){setSeg('#'+k+'P',p);setSeg('#'+k+'C',c,'按「開始收音」直接講，翻譯會即時顯示在這裡')}
+ const heard=$('#showSrc').checked&&live?live.src:'';
+ for(const k of ['b','s']){renderRoll($('#'+k+'Roll'));const h=$('#'+k+'Heard');h.hidden=!heard;h.textContent=heard}
  $('#chipT').textContent=listening?'收音中 · '+dirName(mode):isSample?'範例':'待命';
  $('#chip').classList.toggle('on',listening);
  $('#engT').textContent=LA().n+' ↔ '+LB().n+(lastEng?' · '+ENG_NAME[lastEng]:'');
@@ -442,6 +440,7 @@ $('#swap').addEventListener('click',()=>{const a=langA.value;langA.value=langB.v
 gloss.addEventListener('input',()=>store.set('gloss',gloss.value));
 email.addEventListener('input',()=>store.set('email',email.value.trim()));
 $('#liveFix').addEventListener('change',e=>store.set('live',e.target.checked?'1':'0'));
+$('#showSrc').addEventListener('change',e=>{store.set('src',e.target.checked?'1':'0');renderLive()});
 function engNote(){
  const v=engine.value;
  $('#engNote').textContent=v==='auto'?(hasBuiltin?'離線模型準備好後改用 Chrome 內建翻譯（最快、不限次數），在那之前用 Google，失敗時改用 MyMemory。':'這個瀏覽器沒有內建翻譯，會用 Google，失敗時改用 MyMemory。')
