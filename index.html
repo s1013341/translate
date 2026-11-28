@@ -138,6 +138,8 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
     <p style="margin:6px 0 0">講話時譯文會跟著出現（顏色較淡），一句講完會用完整句子重翻一次，換成正式譯文。關掉的話，只在每句講完後才翻譯。</p>
     <div class="row" style="margin-top:6px">講者不停頓時<select id="segMode" aria-label="講者不停頓時的處理方式"><option value="fast">速度優先</option><option value="bal">平衡（建議）</option><option value="acc">精準優先</option></select></div>
     <p id="segNote" style="margin:0"></p>
+    <div class="row" style="margin-top:6px">語音辨識<select id="srMode" aria-label="語音辨識方式"><option value="cloud">雲端（預設）</option><option value="local">本機（實驗）</option></select></div>
+    <p id="srStat" style="margin:0"></p>
     <label class="toggle" style="margin-top:6px"><input type="checkbox" id="showSrc">字幕模式也顯示正在辨識的原文</label>
    </div>
    <div class="panel">
@@ -561,12 +563,14 @@ function commitPiece(piece){
  const it={id:++seq,t:Date.now(),src:punct(piece,'mid',!uttDone.trim()),tr:'',st:'wait',ver:0,mode,side:mode,at:performance.now()};
  const i=live?items.indexOf(live):-1;if(i>=0)items.splice(i,0,it);else items.push(it);
  if(live){const li=feed.querySelector(`li[data-id="${live.id}"]`);if(li)li.before(mk(it));else upd(it)}else upd(it);
- enqueue(it);lastFin=null;
+ enqueue(it);lastFin=null;lastEmit=piece;
 }
 function onInterim(text){
  text=text.trim();if(!text)return;clearSample();
+ const cjk=CJK(langOf(mode).c);
+ if(!uttDone&&!live){const ov=overlapLen(lastEmit,text,cjk);if(ov){uttDone=text.slice(0,ov);logLine('↳ 去掉與上一句重複的開頭：'+uttDone.trim())}}
  let tail=stripPrefix(text,uttDone);
- const cfg=SEG[segSel.value],cjk=CJK(langOf(mode).c);
+ const cfg=SEG[segSel.value];
  if(cfg){
   const lim=cjk?cfg.zh:cfg.en,margin=cjk?cfg.mz:cfg.me;let guard=0;
   while(units(tail,cjk)>=lim+margin&&guard++<6){
@@ -583,12 +587,42 @@ function onInterim(text){
  live.src=punct(tail,'live',!uttDone.trim());live.at=performance.now();live.side=live.mode;
  upd(live);scheduleLive();
 }
-let nextIdx=0,seen=[],lastFin=null;
+let nextIdx=0,seen=[],lastFin=null,lastEmit='';
+/* on-device speech recognition (Chrome's live-caption engine), optional */
+const srSel=$('#srMode'),localOK={},hasLocalSR=!!(SR&&typeof SR.available==='function');
+srSel.value=store.get('sr','cloud');if(!hasLocalSR){srSel.value='cloud';srSel.querySelector('[value=local]').disabled=true}
+function setSR(m,err){const el=$('#srStat');el.textContent=m;el.classList.toggle('err',!!err);el.style.color=err?'var(--err)':''}
+async function checkLocal(install){
+ if(srSel.value!=='local'){setSR('雲端辨識由 Google 處理，準確度通常較高；講者一直講不停頓時，偶爾會漏掉一小段。');return}
+ if(!hasLocalSR){setSR('這個瀏覽器不支援本機語音辨識。',true);return}
+ const ls=[...new Set([LA().sr,LB().sr])],res=[];
+ for(const l of ls){let a='unavailable';try{a=await SR.available({langs:[l],processLocally:true})}catch(e){}
+  if(a!=='available'&&a!=='unavailable'&&install){setSR('正在下載本機語音辨識語言包…');try{await SR.install({langs:[l],processLocally:true});a=await SR.available({langs:[l],processLocally:true})}catch(e){}}
+  localOK[l]=a==='available';res.push(L(l===LA().sr?LA().c:LB().c).n+'：'+(a==='available'?'可用':a==='unavailable'?'不支援（改用雲端）':'需要下載'))}
+ setSR('本機辨識在你的電腦上處理聲音，可能比較不會中途漏字，但準確度可能略低，請實測比較。'+res.join('、')+(res.some(x=>x.endsWith('需要下載'))?'。按一下「開始收音」就會開始下載。':'。'));
+}
+srSel.addEventListener('change',()=>{store.set('sr',srSel.value);checkLocal(true);if(listening)startRec()});
+
+const wordsOf=t=>t.toLowerCase().split(/\s+/).map(w=>w.replace(/[^a-z0-9À-ɏ]/g,'')).filter(Boolean);
+const charsOf=t=>t.replace(/[\s，。、？！；：,.?!;:]/g,'');
+function related(a,b,cj){
+ if(cj){const x=charsOf(a),y=charsOf(b);return !x||!y||x[0]===y[0]||x.slice(0,4).includes(y[0])||y.slice(0,4).includes(x[0])}
+ const x=wordsOf(a),y=wordsOf(b);if(!x.length||!y.length)return true;
+ return x[0].startsWith(y[0])||y[0].startsWith(x[0])||x.slice(0,4).includes(y[0])||y.slice(0,4).includes(x[0]);
+}
+function overlapLen(prev,next,cj){
+ if(!prev||!next)return 0;
+ if(cj){const p=charsOf(prev),q=charsOf(next);for(let k=Math.min(16,p.length,q.length);k>=4;k--)if(p.slice(-k)===q.slice(0,k))return charIndexOfUnit(next,k,true);return 0}
+ const p=wordsOf(prev),q=wordsOf(next);
+ for(let k=Math.min(10,p.length,q.length);k>=2;k--){let ok=true;for(let i=0;i<k;i++)if(p[p.length-k+i]!==q[i]){ok=false;break}if(ok)return charIndexOfUnit(next,k,false)}
+ return 0;
+}
 function joinText(a,b){if(!a)return b||'';if(!b)return a;return /[A-Za-z0-9]$/.test(a)&&/^[A-Za-z0-9]/.test(b)?a+' '+b:a+b}
 function mergeLimit(cj){const c=SEG[segSel.value];return c?(cj?c.zh+c.mz:c.en+c.me):(cj?60:30)}
 function onFinal(text,raw){
  text=String(text||'').trim();
  const cj=CJK(langOf(mode).c),first=!uttDone.trim();let rawText=text;
+ if(!raw&&!uttDone&&!live){const ov=overlapLen(lastEmit,text,cj);if(ov)uttDone=text.slice(0,ov)}
  if(!raw){
   if(uttDone&&uttDone.length>text.length){uttDone=uttDone.slice(text.length);return}
   rawText=stripPrefix(text,uttDone).trim();
@@ -607,12 +641,12 @@ function onFinal(text,raw){
   if(it.tr)m.tr=m.tr?(tcj?m.tr.replace(/[。.]$/,'，')+it.tr:m.tr.replace(/\.$/,',')+' '+it.tr):it.tr;
   m.src=punct(mergedRaw,'end',pf.first);m.at=performance.now();m.polished=false;m.st='wait';
   items.pop();const li=feed.querySelector(`li[data-id="${it.id}"]`);if(li)li.remove();
-  lastFin={it:m,raw:mergedRaw,at:Date.now(),first:pf.first};
+  lastFin={it:m,raw:mergedRaw,at:Date.now(),first:pf.first};lastEmit=mergedRaw;
   upd(m);enqueue(m);return;
  }
  const text2=punct(raw?rawText.replace(/[，,]$/,''):rawText,'end',first);
  it.src=text2;it.at=performance.now();it.st='wait';it.side=it.mode;
- lastFin=first?{it,raw:rawText,at:Date.now(),first}:null;
+ lastFin=first?{it,raw:rawText,at:Date.now(),first}:null;lastEmit=rawText;
  if(it.done===text2&&it.tr){it.ver++;it.polished=false;recordLat(performance.now()-it.at);settle(it)}else{upd(it);enqueue(it)}
 }
 function switchMode(side){
@@ -625,17 +659,25 @@ function switchMode(side){
 function startRec(){
  if(rec){rec.onend=null;rec.onresult=null;try{rec.abort()}catch(e){}rec=null}
  if(live)onFinal(live.src,true);
- uttDone='';nextIdx=0;seen=[];lastFin=null;
+ uttDone='';nextIdx=0;seen=[];lastFin=null;lastEmit='';
  const lang=langOf(mode),r=new SR();
  r.lang=lang.sr;r.continuous=true;r.interimResults=true;r.maxAlternatives=1;
+ if(srSel.value==='local'&&localOK[lang.sr]){try{r.processLocally=true}catch(e){}logLine('使用本機語音辨識（'+lang.sr+'）')}else if(srSel.value==='local'){logLine('本機辨識不支援 '+lang.sr+'，改用雲端');status(`本機語音辨識不支援${lang.n}，這段改用雲端辨識。`)}
  r.onresult=e=>{
   if(rec!==r)return;
-  const res=e.results,n=res.length,cj=CJK(lang.c);logEvt(e);
+  const res=e.results,n=res.length,cj=CJK(lang.c),now=Date.now();logEvt(e);
+  for(let k=n;k<seen.length;k++)seen[k]=null;
+  for(let k=nextIdx;k<n;k++){
+   const t=res[k][0].transcript,s0=seen[k];
+   if(s0&&!related(s0.t,t,cj)){
+    if(k===nextIdx&&units(s0.t,cj)>=(cj?4:3)&&(now-s0.at>1200||res[k].isFinal)){logLine('↳ 保留 Chrome 收回的內容：'+s0.t.trim());seen[k]=null;onFinal(s0.t);if(rec!==r)return}
+    seen[k]={t,at:now};
+   }else if(!res[k].isFinal){if(!s0||units(t,cj)>=units(s0.t,cj)*0.6)seen[k]={t,at:now};else s0.at=now}
+  }
   let lastFinal=-1;for(let k=nextIdx;k<n;k++)if(res[k].isFinal)lastFinal=k;
-  for(let k=nextIdx;k<n;k++)if(!res[k].isFinal){const t=res[k][0].transcript;if(!seen[k]||units(t,cj)>=units(seen[k],cj)*0.6)seen[k]=t}
   if(lastFinal>=nextIdx){
    let ft='';
-   for(let k=nextIdx;k<=lastFinal;k++){let t=res[k][0].transcript;if(seen[k]&&units(seen[k],cj)>=6&&units(t,cj)<units(seen[k],cj)*0.6)t=seen[k];ft=joinText(ft,t)}
+   for(let k=nextIdx;k<=lastFinal;k++){let t=res[k][0].transcript;const s0=seen[k];if(s0&&related(s0.t,t,cj)&&units(s0.t,cj)>=6&&units(t,cj)<units(s0.t,cj)*0.6){logLine('↳ Chrome 定稿時刪掉了字，改用較完整的版本：'+s0.t.trim());t=s0.t}ft=joinText(ft,t)}
    nextIdx=lastFinal+1;onFinal(ft);if(rec!==r)return;
   }
   let interim='';for(let k=nextIdx;k<n;k++)interim=joinText(interim,res[k][0].transcript);
@@ -664,7 +706,7 @@ function startRec(){
 function toggleMic(){
  if(!SR){status('這個瀏覽器不支援語音辨識。請用電腦或 Android 的 Chrome、Edge，iPhone 請用 Safari。也可以直接打字翻譯。',true);return}
  if(listening){listening=false;if(rec){try{rec.stop()}catch(e){}}renderLive();status('已停止收音。');return}
- warmBuiltin();warmLM();clearSample();listening=true;restarts=[];startRec();
+ warmBuiltin();warmLM();if(srSel.value==='local'&&Object.values(localOK).some(v=>!v))checkLocal(true);clearSample();listening=true;restarts=[];startRec();
  status(`收音中：${dirName(mode)}，請講${langOf(mode).n}。`);
 }
 $('#mic').addEventListener('click',toggleMic);$('#subMic').addEventListener('click',toggleMic);
@@ -680,7 +722,7 @@ $('#typeForm').addEventListener('submit',e=>{
 });
 function langChange(which){
  if(langA.value===langB.value){const o=which===langA?langB:langA;o.value=LANGS.find(x=>x.c!==which.value).c}
- store.set('a',langA.value);store.set('b',langB.value);
+ store.set('a',langA.value);store.set('b',langB.value);checkLocal(false);
  if(listening)startRec();renderLive();
 }
 langA.addEventListener('change',()=>langChange(langA));langB.addEventListener('change',()=>langChange(langB));
@@ -746,6 +788,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!sub.hidden)closeSu
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&listening&&/iPhone|iPad|Android/i.test(navigator.userAgent))toggleMic()});
 
 if(!SR){$('#mic').hidden=true;$('#subMic').hidden=true;status('這個瀏覽器不支援語音辨識（請用 Chrome、Edge，iPhone 用 Safari），目前可以打字翻譯。',true)}
+checkLocal(false);
 renderFeed();renderLive();booted=true;
 }
 </script>
