@@ -33,8 +33,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grote
 @media (prefers-reduced-motion:reduce){.on .dot{animation:none}}
 .lat.warn{color:#ffb347}
 @media(max-width:600px){#engT{display:none}}
-.bt{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;gap:18px;overflow:hidden;-webkit-mask-image:linear-gradient(transparent,#000 40px);mask-image:linear-gradient(transparent,#000 40px)}
-.roll{display:flex;flex-direction:column;gap:.55em;font-size:min(var(--cap),9vw);line-height:1.42;font-weight:500}
+.bt{flex:1;min-height:0;display:flex;flex-direction:column;gap:12px}
+.vp{flex:1;min-height:0;position:relative;overflow:hidden}
+.vp.scrolled{-webkit-mask-image:linear-gradient(transparent,#000 56px);mask-image:linear-gradient(transparent,#000 56px)}
+.roll{position:absolute;left:0;right:0;top:0;display:flex;flex-direction:column;gap:.55em;font-size:min(var(--cap),9vw);line-height:1.42;font-weight:500;transition:transform .5s ease-out;will-change:transform}
+@media (prefers-reduced-motion:reduce){.roll{transition:none}}
 .para{margin:0;text-wrap:pretty}
 .para .fix{color:#b9b9b3}
 .para.ph{color:var(--bMute);font-weight:400}
@@ -95,7 +98,7 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
   <div class="board">
    <span class="chip l" id="chip"><span class="dot"></span><span id="chipT">待命</span></span>
    <span class="chip r"><span id="engT"></span><span class="lat" id="latT" title="從辨識出文字到譯文出現所花的時間（最近幾次平均）"></span></span>
-   <div class="bt"><div class="roll" id="bRoll" aria-live="polite"></div><p class="heard" id="bHeard" hidden></p></div>
+   <div class="bt"><div class="vp"><div class="roll" id="bRoll" aria-live="polite"></div></div><p class="heard" id="bHeard" hidden></p></div>
   </div>
   <div class="ctrl">
    <label class="field">語言 A<select id="langA"></select></label>
@@ -184,7 +187,7 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
   <button class="btn sm dk" id="subPlus" type="button" aria-label="放大字體">A+</button>
   <button class="btn sm dk" id="subClose" type="button">關閉（Esc）</button>
  </div>
- <div class="bt"><div class="roll" id="sRoll"></div><p class="heard" id="sHeard" hidden></p></div>
+ <div class="bt"><div class="vp"><div class="roll" id="sRoll"></div></div><p class="heard" id="sHeard" hidden></p></div>
 </div>
 
 <script>
@@ -259,7 +262,7 @@ feed.addEventListener('click',e=>{const id=e.target&&e.target.dataset&&e.target.
 /* ---------- caption board ---------- */
 const CJK=c=>c.startsWith('zh')||c==='ja';
 function renderRoll(el){
- const vis=items.slice(-40),frag=document.createDocumentFragment();let p=null,prev=null;
+ const vis=items.slice(-60),frag=document.createDocumentFragment();let p=null,prev=null;const first=vis.length?vis[0].id:0,pruned=el._first!==undefined&&el._first!==first;el._first=first;
  for(const it of vis){
   const txt=it.st==='err'?'':(it.tr||'');
   if(!txt&&it.st!=='live'&&it.st!=='wait'&&it.st!=='run')continue;
@@ -269,7 +272,17 @@ function renderRoll(el){
  }
  if(!p){const ph=document.createElement('p');ph.className='para ph';ph.textContent='按「開始收音」直接講，翻譯會接續顯示在這裡';frag.append(ph)}
  el.replaceChildren(frag);
+ placeRoll(el,pruned);
 }
+function placeRoll(el,instant){
+ const vp=el.parentElement;if(!vp||!vp.clientHeight)return;
+ const off=Math.max(0,el.offsetHeight-vp.clientHeight);
+ if(instant){el.style.transition='none';el.style.transform=`translateY(${-off}px)`;void el.offsetHeight;el.style.transition=''}
+ else el.style.transform=`translateY(${-off}px)`;
+ vp.classList.toggle('scrolled',off>0);
+}
+const vpObs=new ResizeObserver(()=>{for(const id of ['#bRoll','#sRoll'])placeRoll($(id),true)});
+for(const id of ['#bRoll','#sRoll'])vpObs.observe($(id).parentElement);
 function renderLive(){
  const cur=live?live.src:'';
  for(const k of ['b','s']){renderRoll($('#'+k+'Roll'));const h=$('#'+k+'Heard');const show=k==='b'||$('#showSrc').checked?cur:'';h.hidden=!show;h.textContent=show}
