@@ -491,10 +491,10 @@ function findCut(t,cjk,lim){
  let c;
  if(cjk){
   const punct=/[，。、？！；,.?!;]/g;punct.after=1;
-  const before=/(然後|所以|但是|可是|因為|而且|另外|如果|那麼|接下來|我們|這個|這些|就是|其實|也就是|包括|透過|同時)/g;
+  const before=/(然後|所以|但是|可是|因為|而且|另外|如果|那麼|接下來|還有|我們|這個|這些|就是|其實|也就是|包括|透過|同時)/g;
   const after=/[的了呢嗎吧啊喔]/g;after.after=1;
-  c=best(scan(punct));if(c<0)c=best(scan(before));if(c<0)c=best(scan(after));if(c<0)c=target;
-  for(const e of glossEntries()){const term=mode==='A'?e.a:e.b;if(!term||term.length<2)continue;let i=t.indexOf(term);while(i>=0){if(i<c&&i+term.length>c){c=i>=lo?i:i+term.length}i=t.indexOf(term,i+1)}}
+  c=best(scan(punct));if(c<0)c=best(scan(before).filter(i=>!'是也還並就都又才再而在'.includes(t[i-1])&&!/^(因為|所以|如果|但是|而且|然後|因此|包括|還有|可是)$/.test(t.slice(i-2,i))));if(c<0)c=best(scan(after));if(c<0)c=target;
+  for(const e of glossEntries()){const term=mode==='A'?e.a:e.b;if(!term||term.length<2)continue;let i=t.indexOf(term);while(i>=0){if(i<c&&i+term.length>c){c=i+term.length<=hi?i+term.length:(i>=lo?i:i+term.length)}i=t.indexOf(term,i+1)}}
  }else{
   const punct=/[,.;:?!](?=\s)/g;punct.after=1;
   const before=/\s(?=(and|but|so|because|which|that|when|where|while|if|then|or)\b)/gi;
@@ -502,8 +502,35 @@ function findCut(t,cjk,lim){
  }
  return c;
 }
+/* automatic punctuation for recognised text (Chrome adds none for Chinese) */
+const ZH_MARK=['也就是說','換句話說','接下來','比如說','尤其是','還有','然後','所以','但是','可是','因為','而且','另外','如果','那麼','其實','同時','包括','因此','首先','例如'];
+const PUN=/[，。、？！；：,.?!;:]/,GLUE='是也還並就都又才再而';
+function glossRanges(t){const out=[];for(const e of glossEntries()){const term=mode==='A'?e.a:e.b;if(!term||term.length<2)continue;let i=t.indexOf(term);while(i>=0){out.push([i,i+term.length]);i=t.indexOf(term,i+1)}}return out}
+function punctZh(t,kind){
+ t=t.replace(/\s+(?=[㐀-鿿])/g,'').replace(/([㐀-鿿])\s+/g,'$1');
+ t=t.replace(/(各位[㐀-鿿]{1,4}?)(?=各位)/g,'$1、');
+ t=t.replace(/([^\s，。、？！；：,.?!;:])(?=大家好)/g,'$1，').replace(/大家好(?=[^\s，。、？！；：,.?!;:])/g,'大家好，');
+ t=t.replace(/嗎(?=[^\s，。、？！；：,.?!;:」）])/g,'嗎？');
+ const ranges=glossRanges(t);let res='',run=0;
+ for(let i=0;i<t.length;i++){
+  const m=ZH_MARK.find(k=>t.startsWith(k,i));
+  if(m&&run>=4&&!PUN.test(res.slice(-1))&&!GLUE.includes(res.slice(-1))&&!ranges.some(([a,b])=>i>a&&i<b)){res+='，';run=0}
+  res+=t[i];run=PUN.test(t[i])?0:run+1;
+ }
+ if(kind==='mid'&&!PUN.test(res.slice(-1)))res+=/嗎$/.test(res)?'？':'，';
+ if(kind==='end'&&!PUN.test(res.slice(-1)))res+=/[嗎呢]$/.test(res)?'？':'。';
+ return res;
+}
+function punctEn(t,kind,first){
+ t=t.replace(/\s+/g,' ').trim().replace(/\bi\b/g,'I').replace(/\bi'/g,"I'");
+ if(first)t=t.charAt(0).toUpperCase()+t.slice(1);
+ if(kind==='mid'&&!PUN.test(t.slice(-1)))t+=',';
+ if(kind==='end'&&!PUN.test(t.slice(-1)))t+=first&&/^(what|how|why|when|where|who|which|can|could|would|will|do|does|did|is|are|was|were|should|may|shall)\b/i.test(t)?'?':'.';
+ return t;
+}
+const punct=(t,kind,first)=>CJK(langOf(mode).c)?punctZh(t,kind):punctEn(t,kind,first);
 function commitPiece(piece){
- const it={id:++seq,t:Date.now(),src:piece,tr:'',st:'wait',ver:0,mode,side:mode,at:performance.now()};
+ const it={id:++seq,t:Date.now(),src:punct(piece,'mid',!uttDone.trim()),tr:'',st:'wait',ver:0,mode,side:mode,at:performance.now()};
  const i=live?items.indexOf(live):-1;if(i>=0)items.splice(i,0,it);else items.push(it);
  if(live){const li=feed.querySelector(`li[data-id="${live.id}"]`);if(li)li.before(mk(it));else upd(it)}else upd(it);
  enqueue(it);
@@ -516,21 +543,24 @@ function onInterim(text){
   const lim=cjk?cfg.zh:cfg.en,margin=cjk?cfg.mz:cfg.me;let guard=0;
   while(units(tail,cjk)>=lim+margin&&guard++<6){
    const cut=findCut(tail,cjk,lim);if(cut<=0||cut>=tail.length)break;
-   const piece=tail.slice(0,cut).trim();uttDone+=tail.slice(0,cut);tail=tail.slice(cut);
+   const piece=tail.slice(0,cut).trim();
    if(piece)commitPiece(piece);
+   uttDone+=tail.slice(0,cut);tail=tail.slice(cut);
    if(live){live.tr='';live.done=''}
   }
  }
  tail=tail.trim();
  if(!tail){if(live){items=items.filter(x=>x!==live);const li=feed.querySelector(`li[data-id="${live.id}"]`);if(li)li.remove();live=null;renderLive()}return}
  if(!live){live={id:++seq,t:Date.now(),src:'',tr:'',st:'live',ver:0,mode};items.push(live)}
- live.src=tail;live.at=performance.now();live.side=live.mode;
+ live.src=punct(tail,'live',!uttDone.trim());live.at=performance.now();live.side=live.mode;
  upd(live);scheduleLive();
 }
 function onFinal(text,raw){
  text=String(text||'').trim();
+ const first=!uttDone.trim();
  if(!raw)text=stripPrefix(text,uttDone).trim();
  uttDone='';
+ if(text)text=punct(raw?text.replace(/[，,]$/,''):text,'end',first);
  let it=live;live=null;
  if(!text){if(it){items=items.filter(x=>x!==it);renderFeed();renderLive()}return}
  clearSample();
