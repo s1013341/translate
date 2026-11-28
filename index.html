@@ -24,7 +24,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grote
 .top h1{font-size:28px;line-height:1.1;margin:0;font-weight:700;letter-spacing:-.01em}
 .top p{margin:4px 0 0;color:var(--mute);font-size:14px}
 .wrap{max-width:1240px;margin:0 auto;padding:20px max(4vw,16px) 0}
-.board{background:var(--board);color:var(--bInk);border-radius:18px;padding:56px clamp(20px,3vw,40px) clamp(20px,3vw,32px);height:clamp(270px,42vh,420px);display:flex;flex-direction:column;position:relative;overflow:hidden}
+.board{background:var(--board);color:var(--bInk);border-radius:18px;padding:56px clamp(20px,3vw,40px) clamp(20px,3vw,32px);height:clamp(300px,54vh,620px);display:flex;flex-direction:column;position:relative;overflow:hidden}
 .chip{position:absolute;top:18px;display:flex;gap:8px;align-items:center;font-size:14px;color:var(--bMute);white-space:nowrap}
 .chip.l{left:clamp(20px,3vw,40px)}.chip.r{right:clamp(20px,3vw,40px)}
 .dot{width:10px;height:10px;border-radius:50%;background:#55554f;flex:none}
@@ -35,13 +35,15 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grote
 @media(max-width:600px){#engT{display:none}}
 .bt{flex:1;min-height:0;display:flex;flex-direction:column;gap:12px}
 .vp{flex:1;min-height:0;position:relative;overflow:hidden}
-.vp.scrolled{-webkit-mask-image:linear-gradient(transparent,#000 56px);mask-image:linear-gradient(transparent,#000 56px)}
-.roll{position:absolute;left:0;right:0;top:0;display:flex;flex-direction:column;gap:.55em;font-size:min(var(--cap),9vw);line-height:1.42;font-weight:500;transition:transform .5s ease-out;will-change:transform}
+.roll{position:absolute;left:0;right:0;top:0;display:flex;flex-direction:column;gap:.3em;font-size:min(calc(var(--cap)*.85),8vw);line-height:1.38;font-weight:500;transition:transform .5s ease-out;will-change:transform}
 @media (prefers-reduced-motion:reduce){.roll{transition:none}}
-.para{margin:0;text-wrap:pretty}
-.para .fix{color:#b9b9b3}
-.para.ph{color:var(--bMute);font-weight:400}
-.heard{margin:0;font-size:max(14px,calc(var(--cap)*.42));color:var(--bMute);font-style:italic;line-height:1.4}
+.line{margin:0;text-wrap:pretty}
+.line.fix{color:#b9b9b3}
+.line.err{color:var(--bMute);font-weight:400}
+.line.gap{margin-top:.55em}
+.line.ph{color:var(--bMute);font-weight:400}
+.heard{margin:0;font-size:max(14px,calc(var(--cap)*.42));color:var(--bMute);font-style:italic;line-height:1.4;height:2.8em;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;flex:none}
+.heard.off{visibility:hidden}
 .ctrl{display:flex;flex-wrap:wrap;gap:12px 14px;align-items:flex-end;margin-top:16px}
 .field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute)}
 select,input,textarea,button{font:inherit;font-size:16px;color:inherit}
@@ -226,7 +228,8 @@ const LA=()=>L(langA.value),LB=()=>L(langB.value);
 const langOf=s=>s==='A'?LA():LB();
 const other=s=>s==='A'?'B':'A';
 function status(msg,err){const s=$('#status');s.textContent=msg;s.classList.toggle('err',!!err)}
-function setCap(v){cap=Math.max(20,Math.min(96,v));document.documentElement.style.setProperty('--cap',cap+'px');$('#size').value=cap;store.set('size',cap)}
+let booted=false;
+function setCap(v){cap=Math.max(20,Math.min(96,v));document.documentElement.style.setProperty('--cap',cap+'px');$('#size').value=cap;store.set('size',cap);if(booted)renderLive()}
 setCap(cap);
 
 /* ---------- language detection from the recognised text ---------- */
@@ -262,30 +265,33 @@ feed.addEventListener('click',e=>{const id=e.target&&e.target.dataset&&e.target.
 /* ---------- caption board ---------- */
 const CJK=c=>c.startsWith('zh')||c==='ja';
 function renderRoll(el){
- const vis=items.slice(-60),frag=document.createDocumentFragment();let p=null,prev=null;const first=vis.length?vis[0].id:0,pruned=el._first!==undefined&&el._first!==first;el._first=first;
+ const vis=items.slice(-60),first=vis.length?vis[0].id:0,pruned=el._first!==undefined&&el._first!==first;el._first=first;
+ const frag=document.createDocumentFragment();let prev=null,n=0;
  for(const it of vis){
-  const txt=it.st==='err'?'':(it.tr||'');
-  if(!txt&&it.st!=='live'&&it.st!=='wait'&&it.st!=='run')continue;
-  if(!p||prev.side!==it.side||it.t-prev.t>15000){p=document.createElement('p');p.className='para';frag.append(p)}
-  else if(!CJK(langOf(other(it.side)).c))p.append(' ');
-  const sp=document.createElement('span');sp.textContent=txt||'…';if(it.st!=='ok')sp.className='fix';p.append(sp);prev=it;
+  let txt=it.tr||'',cls='line';
+  if(it.st==='err'){txt=it.src;cls+=' err'}
+  else if(!txt){if(it.st==='live'||it.st==='wait'||it.st==='run')txt='…';else continue}
+  if(it.st!=='ok'&&it.st!=='err')cls+=' fix';
+  if(prev&&(prev.side!==it.side||it.t-prev.t>15000))cls+=' gap';
+  const d=document.createElement('p');d.className=cls;d.textContent=txt;frag.append(d);prev=it;n++;
  }
- if(!p){const ph=document.createElement('p');ph.className='para ph';ph.textContent='按「開始收音」直接講，翻譯會接續顯示在這裡';frag.append(ph)}
+ if(!n){const ph=document.createElement('p');ph.className='line ph';ph.textContent='按「開始收音」直接講，翻譯會一句一句往下排';frag.append(ph)}
  el.replaceChildren(frag);
  placeRoll(el,pruned);
 }
+/* credits roll: keep every line until the bottom edge is reached, then move the top line out and shift the rest up */
 function placeRoll(el,instant){
- const vp=el.parentElement;if(!vp||!vp.clientHeight)return;
- const off=Math.max(0,el.offsetHeight-vp.clientHeight);
+ const vp=el.parentElement;if(!vp)return;const H=vp.clientHeight;if(!H)return;
+ const total=el.offsetHeight;let off=0;
+ if(total>H){off=total-H;for(const ln of el.children){if(total-ln.offsetTop<=H){off=ln.offsetTop;break}}}
  if(instant){el.style.transition='none';el.style.transform=`translateY(${-off}px)`;void el.offsetHeight;el.style.transition=''}
  else el.style.transform=`translateY(${-off}px)`;
- vp.classList.toggle('scrolled',off>0);
 }
 const vpObs=new ResizeObserver(()=>{for(const id of ['#bRoll','#sRoll'])placeRoll($(id),true)});
 for(const id of ['#bRoll','#sRoll'])vpObs.observe($(id).parentElement);
 function renderLive(){
  const cur=live?live.src:'';
- for(const k of ['b','s']){renderRoll($('#'+k+'Roll'));const h=$('#'+k+'Heard');const show=k==='b'||$('#showSrc').checked?cur:'';h.hidden=!show;h.textContent=show}
+ for(const k of ['b','s']){const h=$('#'+k+'Heard');h.hidden=!(k==='b'||$('#showSrc').checked);h.classList.toggle('off',!cur);h.textContent=cur||' ';renderRoll($('#'+k+'Roll'))}
  $('#chipT').textContent=listening?'收音中 · '+dirName(mode):isSample?'範例':'待命';
  $('#chip').classList.toggle('on',listening);
  $('#engT').textContent=LA().n+' ↔ '+LB().n+(lastEng?' · '+ENG_NAME[lastEng]:'');
@@ -699,7 +705,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!sub.hidden)closeSu
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&listening&&/iPhone|iPad|Android/i.test(navigator.userAgent))toggleMic()});
 
 if(!SR){$('#mic').hidden=true;$('#subMic').hidden=true;status('這個瀏覽器不支援語音辨識（請用 Chrome、Edge，iPhone 用 Safari），目前可以打字翻譯。',true)}
-renderFeed();renderLive();
+renderFeed();renderLive();booted=true;
 }
 </script>
 </body>
