@@ -164,6 +164,11 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
     <textarea id="gloss" aria-label="專有名詞表" placeholder="國健署 = Health Promotion Administration&#10;慢性病 = chronic disease"></textarea>
     <div class="acts" style="margin-top:8px"><button class="btn sm" id="glossLoad" type="button">載入 12/4 研討會詞彙</button></div>
    </div>
+   <details class="panel">
+    <summary><strong>辨識紀錄（除錯用）</strong></summary>
+    <p style="margin-top:8px">測試時如果有字不見，按「複製紀錄」貼給我，我可以看到瀏覽器實際辨識出什麼。</p>
+    <div class="acts"><button class="btn sm" id="logCopy" type="button">複製紀錄</button><span class="kv" id="logN" style="margin:0;align-self:center">尚無紀錄</span></div>
+   </details>
    <div class="panel">
     <h3>字體大小</h3>
     <input type="range" id="size" min="24" max="72" step="2" aria-label="字幕字體大小">
@@ -521,6 +526,10 @@ function findCut(t,cjk,lim){
  }
  return c;
 }
+/* recognition log: what the browser actually returned, for diagnosis */
+const LOG=[];
+function logLine(t){const d=new Date();LOG.push(d.toLocaleTimeString('zh-TW',{hour12:false})+'.'+String(d.getMilliseconds()).padStart(3,'0')+' '+t);if(LOG.length>600)LOG.splice(0,LOG.length-600);const n=$('#logN');if(n)n.textContent=`已記錄 ${LOG.length} 筆`}
+function logEvt(e){const parts=[];for(let k=e.resultIndex;k<e.results.length;k++){const x=e.results[k];parts.push(`#${k}${x.isFinal?'定':'暫'}「${x[0].transcript}」`)}logLine(parts.join(' '))}
 /* automatic punctuation for recognised text (Chrome adds none for Chinese) */
 const ZH_MARK=['也就是說','換句話說','接下來','比如說','尤其是','還有','然後','所以','但是','可是','因為','而且','另外','如果','那麼','其實','同時','包括','因此','首先','例如'];
 const PUN=/[，。、？！；：,.?!;:]/,GLUE='是也還並就都又才再而';
@@ -541,7 +550,7 @@ function punctZh(t,kind){
  return res;
 }
 function punctEn(t,kind,first){
- t=t.replace(/\s+/g,' ').trim().replace(/\bi\b/g,'I').replace(/\bi'/g,"I'");
+ t=t.replace(/\s+/g,' ').trim().replace(/\bi\b/g,'I').replace(/\bi'/g,"I'").replace(/\b(nrem|esg|nhs|csh|gedsi|dfat|hcwh)\b/gi,w=>w.toUpperCase()).replace(/\bsdgs\b/gi,'SDGs').replace(/\bsusqi\b/gi,'SusQI');
  if(first)t=t.charAt(0).toUpperCase()+t.slice(1);
  if(kind==='mid'&&!PUN.test(t.slice(-1)))t+=',';
  if(kind==='end'&&!PUN.test(t.slice(-1)))t+=first&&/^(what|how|why|when|where|who|which|can|could|would|will|do|does|did|is|are|was|were|should|may|shall)\b/i.test(t)?'?':'.';
@@ -552,7 +561,7 @@ function commitPiece(piece){
  const it={id:++seq,t:Date.now(),src:punct(piece,'mid',!uttDone.trim()),tr:'',st:'wait',ver:0,mode,side:mode,at:performance.now()};
  const i=live?items.indexOf(live):-1;if(i>=0)items.splice(i,0,it);else items.push(it);
  if(live){const li=feed.querySelector(`li[data-id="${live.id}"]`);if(li)li.before(mk(it));else upd(it)}else upd(it);
- enqueue(it);
+ enqueue(it);lastFin=null;
 }
 function onInterim(text){
  text=text.trim();if(!text)return;clearSample();
@@ -574,22 +583,41 @@ function onInterim(text){
  live.src=punct(tail,'live',!uttDone.trim());live.at=performance.now();live.side=live.mode;
  upd(live);scheduleLive();
 }
+let nextIdx=0,seen=[],lastFin=null;
+function joinText(a,b){if(!a)return b||'';if(!b)return a;return /[A-Za-z0-9]$/.test(a)&&/^[A-Za-z0-9]/.test(b)?a+' '+b:a+b}
+function mergeLimit(cj){const c=SEG[segSel.value];return c?(cj?c.zh+c.mz:c.en+c.me):(cj?60:30)}
 function onFinal(text,raw){
  text=String(text||'').trim();
- const first=!uttDone.trim();
- if(!raw)text=stripPrefix(text,uttDone).trim();
+ const cj=CJK(langOf(mode).c),first=!uttDone.trim();let rawText=text;
+ if(!raw){
+  if(uttDone&&uttDone.length>text.length){uttDone=uttDone.slice(text.length);return}
+  rawText=stripPrefix(text,uttDone).trim();
+ }
  uttDone='';
- if(text)text=punct(raw?text.replace(/[，,]$/,''):text,'end',first);
  let it=live;live=null;
- if(!text){if(it){items=items.filter(x=>x!==it);renderFeed();renderLive()}return}
+ if(!rawText&&it&&it.src)rawText=it.src.replace(/[，,]$/,'');
+ if(!rawText){if(it){items=items.filter(x=>x!==it);renderFeed();renderLive()}return}
  clearSample();
  if(!it){it={id:++seq,t:Date.now(),tr:'',ver:0,mode};items.push(it)}
- it.src=text;it.at=performance.now();it.st='wait';it.side=it.mode;
- if(it.done===text&&it.tr){it.ver++;it.polished=false;recordLat(performance.now()-it.at);settle(it)}else{upd(it);enqueue(it)}
+ /* a short fragment right after another short fragment (speaker paused mid-sentence): merge and re-translate together for accuracy */
+ const pf=lastFin;
+ if(first&&pf&&pf.it.side===it.mode&&pf.it.st!=='err'&&it.t-pf.at<2500&&!/[.?!。？！]$/.test(pf.raw)&&items[items.length-1]===it&&items[items.length-2]===pf.it&&units(pf.raw,cj)<=(cj?18:10)&&units(pf.raw+' '+rawText,cj)<=mergeLimit(cj)){
+  const m=pf.it,mergedRaw=pf.raw+(cj?'，':', ')+rawText.charAt(0).toLowerCase()+rawText.slice(1);
+  const tcj=CJK(langOf(other(m.side)).c);
+  if(it.tr)m.tr=m.tr?(tcj?m.tr.replace(/[。.]$/,'，')+it.tr:m.tr.replace(/\.$/,',')+' '+it.tr):it.tr;
+  m.src=punct(mergedRaw,'end',pf.first);m.at=performance.now();m.polished=false;m.st='wait';
+  items.pop();const li=feed.querySelector(`li[data-id="${it.id}"]`);if(li)li.remove();
+  lastFin={it:m,raw:mergedRaw,at:Date.now(),first:pf.first};
+  upd(m);enqueue(m);return;
+ }
+ const text2=punct(raw?rawText.replace(/[，,]$/,''):rawText,'end',first);
+ it.src=text2;it.at=performance.now();it.st='wait';it.side=it.mode;
+ lastFin=first?{it,raw:rawText,at:Date.now(),first}:null;
+ if(it.done===text2&&it.tr){it.ver++;it.polished=false;recordLat(performance.now()-it.at);settle(it)}else{upd(it);enqueue(it)}
 }
 function switchMode(side){
  if(mode===side)return;
- mode=side;store.set('dir',mode);
+ mode=side;store.set('dir',mode);lastFin=null;
  status(`已切換為${dirName(mode)}（${langOf(mode).n} → ${langOf(other(mode)).n}）。`);
  if(listening)startRec();
  renderLive();
@@ -597,15 +625,24 @@ function switchMode(side){
 function startRec(){
  if(rec){rec.onend=null;rec.onresult=null;try{rec.abort()}catch(e){}rec=null}
  if(live)onFinal(live.src,true);
- uttDone='';
+ uttDone='';nextIdx=0;seen=[];lastFin=null;
  const lang=langOf(mode),r=new SR();
  r.lang=lang.sr;r.continuous=true;r.interimResults=true;r.maxAlternatives=1;
  r.onresult=e=>{
-  let interim='';
-  for(let i=e.resultIndex;i<e.results.length;i++){if(rec!==r)return;const x=e.results[i];if(x.isFinal)onFinal(x[0].transcript);else interim+=x[0].transcript}
-  if(interim&&rec===r)onInterim(interim);
+  if(rec!==r)return;
+  const res=e.results,n=res.length,cj=CJK(lang.c);logEvt(e);
+  let lastFinal=-1;for(let k=nextIdx;k<n;k++)if(res[k].isFinal)lastFinal=k;
+  for(let k=nextIdx;k<n;k++)if(!res[k].isFinal){const t=res[k][0].transcript;if(!seen[k]||units(t,cj)>=units(seen[k],cj)*0.6)seen[k]=t}
+  if(lastFinal>=nextIdx){
+   let ft='';
+   for(let k=nextIdx;k<=lastFinal;k++){let t=res[k][0].transcript;if(seen[k]&&units(seen[k],cj)>=6&&units(t,cj)<units(seen[k],cj)*0.6)t=seen[k];ft=joinText(ft,t)}
+   nextIdx=lastFinal+1;onFinal(ft);if(rec!==r)return;
+  }
+  let interim='';for(let k=nextIdx;k<n;k++)interim=joinText(interim,res[k][0].transcript);
+  if(interim.trim())onInterim(interim);
  };
  r.onerror=e=>{
+  logLine('錯誤：'+e.error);
   if(e.error==='not-allowed'||e.error==='service-not-allowed'){listening=false;status('沒有麥克風權限。請在網址列左邊的圖示允許麥克風，再按一次「開始收音」。',true)}
   else if(e.error==='language-not-supported'){listening=false;status(`這個瀏覽器不支援用 ${lang.n} 辨識語音。`,true)}
   else if(e.error==='network')status('語音辨識需要網路連線，請確認網路。',true);
@@ -614,7 +651,7 @@ function startRec(){
  r.onend=()=>{
   if(rec!==r)return;
   if(live)onFinal(live.src,true);
-  uttDone='';
+  uttDone='';nextIdx=0;seen=[];logLine('— 辨識段落結束，重新開始收音');
   const now=Date.now();restarts=restarts.filter(x=>now-x<10000);
   if(listening&&restarts.length<8){restarts.push(now);try{r.start();return}catch(e){}}
   rec=null;if(listening){listening=false;status('收音中斷了，請再按一次「開始收音」。',true)}
@@ -681,6 +718,10 @@ $('#copy').addEventListener('click',()=>{
  if(!items.length){status('目前沒有內容可以複製。');return}
  try{navigator.clipboard.writeText(transcript()).then(()=>status('已複製逐字稿。'),()=>status('無法複製，請改用下載。',true))}catch(e){status('無法複製，請改用下載。',true)}
 });
+$('#logCopy').addEventListener('click',()=>{
+ if(!LOG.length){status('目前沒有辨識紀錄。');return}
+ try{navigator.clipboard.writeText(LOG.join('\n')).then(()=>status('已複製辨識紀錄，可以直接貼給我。'),()=>status('無法複製紀錄。',true))}catch(e){status('無法複製紀錄。',true)}
+});
 $('#dl').addEventListener('click',()=>{
  if(!items.length){status('目前沒有內容可以下載。');return}
  const d=new Date(),p=n=>String(n).padStart(2,'0');
@@ -693,7 +734,7 @@ $('#clear').addEventListener('click',e=>{
  const b=e.currentTarget;
  if(!clearArm){b.textContent='確定清除？';clearArm=setTimeout(()=>{clearArm=0;b.textContent='清除'},3000);return}
  clearTimeout(clearArm);clearArm=0;b.textContent='清除';
- isSample=false;$('#sampleNote').hidden=true;items=[];q.length=0;live=null;renderFeed();renderLive();status('已清除逐字稿。');
+ isSample=false;$('#sampleNote').hidden=true;items=[];q.length=0;live=null;lastFin=null;renderFeed();renderLive();status('已清除逐字稿。');
 });
 addEventListener('beforeunload',e=>{if(!isSample&&items.length){e.preventDefault();e.returnValue=''}});
 
