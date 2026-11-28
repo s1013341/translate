@@ -72,6 +72,8 @@ h2{font-size:20px;margin:0}
 .panel{background:var(--card);border-radius:14px;padding:16px 18px;margin-bottom:16px}
 .panel h3{font-size:16px;margin:0 0 4px}.panel p{font-size:14px;color:var(--mute);margin:0 0 10px}
 .panel select,.panel input[type=email]{width:100%}
+.kv{font-size:14px;margin:6px 0 0}.kv.err{color:var(--err)}
+.panel .field{margin-top:8px}.panel .field textarea{min-height:110px;font-size:15px}
 .toggle{display:flex;gap:10px;align-items:center;min-height:40px;cursor:pointer;font-size:15px}
 .toggle input{width:20px;height:20px;accent-color:var(--ink);flex:none}
 .row{display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:15px;min-height:44px}.row select{width:auto}
@@ -129,7 +131,15 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
     <h3>即時修正</h3>
     <label class="toggle"><input type="checkbox" id="liveFix">邊講邊翻譯，講完再修正</label>
     <p style="margin:6px 0 0">講話時譯文會跟著出現（顏色較淡），一句講完會用完整句子重翻一次，換成正式譯文。關掉的話，只在每句講完後才翻譯。</p>
-    <label class="toggle" style="margin-top:6px"><input type="checkbox" id="showSrc">字幕下方顯示正在辨識的原文</label>
+    <label class="toggle" style="margin-top:6px"><input type="checkbox" id="showSrc">字幕模式也顯示正在辨識的原文</label>
+   </div>
+   <div class="panel">
+    <h3>AI 潤飾（中翻英，預設關閉）</h3>
+    <label class="toggle"><input type="checkbox" id="aiOn">講完一句後，用 Chrome 內建 AI 把英文潤飾得更自然、專業</label>
+    <p class="kv" id="aiStat"></p>
+    <label class="field">潤飾指令（英文，可自行修改）<textarea id="aiInstr" aria-label="AI 潤飾指令"></textarea></label>
+    <div class="acts" style="margin-top:8px"><button class="btn sm" id="aiReset" type="button">恢復預設指令</button></div>
+    <p style="margin:10px 0 0"><strong>開啟後每句會多等 1～3 秒才定稿，延遲會超過 1 秒</strong>，也會占用電腦效能，建議不開。開啟時，邊講時先顯示一般翻譯，一句講完後換成潤飾版，畫面上字變白就是定稿。只潤飾英文譯文，英翻中不受影響。需要電腦版 Chrome 148 以上、顯示卡記憶體超過 4 GB（或 16 GB 以上記憶體），並有 22 GB 可用空間。</p>
    </div>
    <div class="panel">
     <h3>翻譯引擎</h3>
@@ -143,8 +153,9 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
    </div>
    <div class="panel">
     <h3>專有名詞表</h3>
-    <p>每行一組「語言 A = 語言 B」，翻譯前會先替換成你指定的譯法。</p>
+    <p>每行一組「語言 A = 語言 B」，翻譯前會先替換成你指定的譯法。寫成「A => B」代表只在 A 翻成 B 時替換。</p>
     <textarea id="gloss" aria-label="專有名詞表" placeholder="國健署 = Health Promotion Administration&#10;慢性病 = chronic disease"></textarea>
+    <div class="acts" style="margin-top:8px"><button class="btn sm" id="glossLoad" type="button">載入 12/4 研討會詞彙</button></div>
    </div>
    <div class="panel">
     <h3>字體大小</h3>
@@ -233,7 +244,7 @@ function fill(li,it){
  li.querySelector('.o').textContent=it.src;
  const t=li.querySelector('.t');t.className='t'+(it.st==='err'?' err':it.st==='ok'?'':' wait');
  t.textContent=it.st==='err'?it.err+' ':(it.tr||'翻譯中…');
- if(it.st==='live')tag(t,'修正中');
+ if(it.st==='live')tag(t,'修正中');else if(it.st==='polish')tag(t,'AI 潤飾中');else if(it.st==='ok'&&it.polished)tag(t,'AI 潤飾');
  if(it.st==='err'){const b=document.createElement('button');b.type='button';b.className='btn sm';b.textContent='重試';b.dataset.retry=it.id;t.append(b)}
 }
 let stick=true;
@@ -258,8 +269,8 @@ function renderRoll(el){
  el.replaceChildren(frag);
 }
 function renderLive(){
- const heard=$('#showSrc').checked&&live?live.src:'';
- for(const k of ['b','s']){renderRoll($('#'+k+'Roll'));const h=$('#'+k+'Heard');h.hidden=!heard;h.textContent=heard}
+ const cur=live?live.src:'';
+ for(const k of ['b','s']){renderRoll($('#'+k+'Roll'));const h=$('#'+k+'Heard');const show=k==='b'||$('#showSrc').checked?cur:'';h.hidden=!show;h.textContent=show}
  $('#chipT').textContent=listening?'收音中 · '+dirName(mode):isSample?'範例':'待命';
  $('#chip').classList.toggle('on',listening);
  $('#engT').textContent=LA().n+' ↔ '+LB().n+(lastEng?' · '+ENG_NAME[lastEng]:'');
@@ -269,25 +280,43 @@ function renderLive(){
  $('#subDir').textContent='改成'+dirName(other(mode));
 }
 const lat=[];
-function recordLat(ms){lat.push(ms);if(lat.length>10)lat.shift();const avg=lat.reduce((a,b)=>a+b,0)/lat.length;const el=$('#latT');el.textContent='延遲 '+(avg/1000).toFixed(2)+' 秒';el.classList.toggle('warn',avg>1000)}
+const plat=[],avgOf=a=>a.reduce((x,y)=>x+y,0)/a.length;
+function renderLat(){const el=$('#latT');let t='';if(lat.length){const m=avgOf(lat);t='延遲 '+(m/1000).toFixed(2)+' 秒';el.classList.toggle('warn',m>1000)}if(plat.length)t+=' · 潤飾 '+(avgOf(plat)/1000).toFixed(1)+' 秒';el.textContent=t}
+function recordLat(ms){lat.push(ms);if(lat.length>10)lat.shift();renderLat()}
+function recordPolish(ms){plat.push(ms);if(plat.length>10)plat.shift();renderLat()}
 function clearSample(){if(!isSample)return;isSample=false;items=[];$('#sampleNote').hidden=true;renderFeed();renderLive()}
 
 /* ---------- translation engines ---------- */
 const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-function applyGloss(text,side){
- for(const line of gloss.value.split('\n')){
-  const i=line.indexOf('=');if(i<1)continue;
-  const a=line.slice(0,i).trim(),b=line.slice(i+1).trim();if(!a||!b)continue;
-  const [s,t]=side==='A'?[a,b]:[b,a];text=text.replace(new RegExp(esc(s),'gi'),t);
- }
- return text;
+function glossEntries(){
+ const out=[];
+ for(const line of gloss.value.split('\n')){const i=line.indexOf('=');if(i<1)continue;const one=line[i+1]==='>';const a=line.slice(0,i).trim(),b=line.slice(i+(one?2:1)).trim();if(a&&b)out.push({a,b,one})}
+ return out;
 }
+const isLatin=w=>/^[\x00-\x7f\u00c0-\u024f]+$/.test(w);
+function applyGloss(text,side){
+ const map=new Map();
+ for(const e of glossEntries()){if(e.one&&side!=='A')continue;const [k,v]=side==='A'?[e.a,e.b]:[e.b,e.a];const key=k.toLowerCase();if(!map.has(key))map.set(key,v)}
+ if(!map.size)return text;
+ const keys=[...map.keys()].sort((x,y)=>y.length-x.length);
+ const re=new RegExp(keys.map(k=>isLatin(k)?'(?<![A-Za-z0-9])'+esc(k)+'(?![A-Za-z0-9])':esc(k)).join('|'),'gi');
+ return text.replace(re,m=>map.get(m.toLowerCase())??m);
+}
+const EVENT_GLOSS=[
+ {h:'講者與職稱',items:[['賴寧生院長','Superintendent Ning-Sheng Lai'],['賴寧生','Ning-Sheng Lai'],['賴俊良副院長','Deputy Superintendent Chun-Liang Lai'],['賴俊良','Chun-Liang Lai'],['林名男副執行長','Deputy Executive Director Ming-Nan Lin'],['林名男','Ming-Nan Lin'],['李玉珍顧問','Advisor YC Lee'],['李玉珍','YC Lee'],['顏采如博士','Dr Connie Gan'],['顏采如老師','Dr Connie Gan'],['顏采如','Connie Gan'],['Frances Mortimer醫師','Dr Frances Mortimer'],['Jeannie Tey醫師','Dr Jeannie Tey'],['永續長','Chief Sustainability Officer'],['集團永續負責人','Group Sustainability Lead'],['副執行長','Deputy Executive Director'],['副院長','Deputy Superintendent'],['院長','Superintendent'],['座長','session chair']]},
+ {h:'機構',items:[['大林慈濟醫院','Dalin Tzu Chi Hospital'],['大林慈濟','Dalin Tzu Chi'],['證嚴上人','Dharma Master Cheng Yen'],['慈濟','Tzu Chi'],['永續健康照護國際研討會','International Conference on Sustainable Healthcare'],['永續健康照護中心','Centre for Sustainable Healthcare'],['精實醫療中心','Lean Healthcare Center'],['衛生福利部','Ministry of Health and Welfare'],['衛福部','Ministry of Health and Welfare'],['醫院暨社會福利機構管理會','Hospital and Social Welfare Organizations Administration Commission'],['醫福會','Hospital and Social Welfare Organizations Administration Commission'],['國民健康署','Health Promotion Administration'],['國健署','Health Promotion Administration'],['陳篤生醫院','Tan Tock Seng Hospital'],['格里菲斯大學','Griffith University'],['英國國民保健署','NHS'],['無害醫療組織','Health Care Without Harm'],['永續辦公室','Sustainability Office']]},
+ {h:'永續醫療與臨床實踐（Mortimer、林名男）',items:[['永續臨床實踐四大原則','Four Principles of Sustainable Clinical Practice'],['永續臨床實踐原則','Principles of Sustainable Clinical Practice'],['永續臨床實踐','sustainable clinical practice'],['永續醫療品質改善教育訓練','Sustainable Healthcare Quality Improvement Training'],['永續健康照護','sustainable healthcare'],['永續價值','sustainable value'],['永續發展目標','Sustainable Development Goals'],['永續性','sustainability'],['永續','sustainable'],['臨床轉型','clinical transformation'],['品質改善','quality improvement'],['淨零','net zero'],['淨零','net-zero'],['碳足跡','carbon footprint'],['生命週期評估','life cycle assessment'],['病人賦能','patient empowerment'],['低碳替代方案','low-carbon alternatives'],['臨床人員','clinicians'],['第一線人員','front-line staff'],['第一線人員','frontline staff'],['預防醫學','preventive medicine'],['健康促進醫院','Health Promoting Hospitals'],['健康促進','health promotion'],['預防勝於治療','prevention is better than cure'],['蔬食','plant-based diet'],['素食','vegetarian diet'],['慢性病','chronic diseases'],['綠色醫院','green hospital'],['星球健康','planetary health']]},
+ {h:'醫療體系推動（Jeannie Tey）',items:[['共同效益','co-benefits'],['族群健康','population health'],['組織成熟度','organisational maturity'],['人力準備度','workforce readiness'],['能力建構','capability building'],['學習型系統','learning system'],['照護模式','models of care'],['永續加速工具','Sustainability Accelerator Tool']]},
+ {h:'精實醫療（李玉珍）',items:[['精實照護流程','lean care pathways'],['精實路徑','lean pathways'],['精實管理','lean management'],['精實醫療','lean healthcare'],['精實','Lean',1],['防錯','error-proofing'],['標準化作業','standard work'],['持續改善','continuous improvement'],['價值流','value stream'],['六標準差','Six Sigma'],['黑帶大師','Master Black Belt'],['三贏','triple win']]},
+ {h:'氣候韌性（顏采如）',items:[['氣候韌性醫療','climate-resilient healthcare'],['具氣候韌性','climate-resilient'],['氣候韌性','climate resilience'],['具韌性','resilient'],['韌性','resilience'],['氣候變遷','climate change'],['威脅倍增器','threat multiplier'],['整備','preparedness'],['調適','adaptation'],['脆弱度','vulnerability'],['氣候素養','climate literacy'],['醫療人力','health workforce'],['基層醫療','primary health care'],['基層醫療','primary care'],['住宿式長照機構','residential aged care'],['氣候智慧醫院','climate-smart hospital']]},
+ {h:'現場口語',items:[['各位貴賓','distinguished guests'],['各位先進','distinguished colleagues'],['各位同仁','dear colleagues'],['感恩大家','thank you all'],['感恩','grateful'],['掌聲鼓勵','a round of applause'],['大合照','group photo'],['茶敘','tea break'],['專題演講','keynote speech'],['綜合座談','panel discussion'],['提問時間','Q&A session'],['投影片','slides'],['投影片','slide'],['重點訊息','take-home messages'],['重點訊息','take-home message'],['容易達成的目標','low-hanging fruit']]}
+];
 const tCache=new Map(),ready=new Map();
 function getBuiltin(f,t){
  const k=f.tc+'>'+t.tc;
  if(!tCache.has(k)){
   const p=Translator.create({sourceLanguage:f.tc,targetLanguage:t.tc,monitor(m){m.addEventListener('downloadprogress',e=>{const pc=Math.round((e.loaded||0)*100);status(pc<100?`第一次使用，正在下載離線翻譯模型 ${pc}%（下載完成前先用 Google 翻譯）`:'離線翻譯模型已就緒。')})}});
-  p.then(tr=>ready.set(k,tr),()=>tCache.delete(k));tCache.set(k,p);
+  p.then(tr=>{ready.set(k,tr);Promise.resolve().then(()=>tr.translate(f.c.startsWith('zh')?'你好':'Hello')).catch(()=>{})},()=>tCache.delete(k));tCache.set(k,p);
  }
  return tCache.get(k);
 }
@@ -308,8 +337,8 @@ const ENGINES={
   if(!tr){if(engine.value!=='builtin'){getBuiltin(f,t).catch(()=>{});throw Error('not ready')}tr=await getBuiltin(f,t)}
   return tr.translate(text);
  },
- async google(text,f,t){
-  const d=await getJSON(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${f.gc}&tl=${t.gc}&dt=t&q=${encodeURIComponent(text)}`,3000);
+ async google(text,f,t,ms){
+  const d=await getJSON(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${f.gc}&tl=${t.gc}&dt=t&q=${encodeURIComponent(text)}`,ms||3000);
   const s=(d&&d[0]||[]).map(x=>x&&x[0]||'').join('');if(!s)throw Error('empty');return s;
  },
  async mymemory(text,f,t){
@@ -326,9 +355,12 @@ const ENGINES={
 };
 const finalOrder=()=>engine.value!=='auto'?[engine.value]:hasBuiltin?['builtin','google','mymemory']:['google','mymemory'];
 const liveOrder=side=>engine.value==='mymemory'?[]:engine.value!=='auto'?[engine.value]:(ready.get(langOf(side).tc+'>'+langOf(other(side)).tc)?['builtin','google']:['google']);
-async function run(order,text,side){
+const fails={};let lastWarn=0;
+const WARN={google:'Google 翻譯連續沒有回應，可能被暫時限流，翻譯會變慢。請用電腦版 Chrome，等右上角出現「Chrome 內建」。',builtin:'Chrome 內建翻譯出錯，暫時改用其他引擎。',mymemory:'MyMemory 沒有回應，可能是今日額度已用完。'};
+function noteFail(e,err){const m=err&&err.message;if(m==='not ready'||m==='unsupported')return;fails[e]=(fails[e]||0)+1;if(fails[e]>=2&&Date.now()-lastWarn>20000){lastWarn=Date.now();status(WARN[e],true)}}
+async function run(order,text,side,ms){
  const f=langOf(side),t=langOf(other(side)),src=applyGloss(text,side);
- for(const e of order){try{const r=await ENGINES[e](src,f,t);const s=String(r||'').trim();if(s){lastEng=e;return s}}catch(err){}}
+ for(const e of order){try{const r=await ENGINES[e](src,f,t,ms);const s=String(r||'').trim();if(s){lastEng=e;fails[e]=0;return s}}catch(err){noteFail(e,err)}}
  throw Error('fail');
 }
 
@@ -339,10 +371,78 @@ function pump(){while(running<3&&q.length){const it=q.shift();running++;translat
 async function translateFinal(it){
  const v=++it.ver,src=it.src,start=it.at||performance.now();
  it.st='run';upd(it);
- try{const s=await run(finalOrder(),src,it.side);if(v!==it.ver)return;it.tr=s;it.st='ok';recordLat(performance.now()-start)}
+ try{const s=await run(finalOrder(),src,it.side);if(v!==it.ver)return;it.tr=s;it.polished=false;recordLat(performance.now()-start);settle(it);return}
  catch(e){if(v!==it.ver)return;it.st='err';it.err=engine.value==='auto'?'翻譯失敗，請檢查網路後按重試。':ENG_NAME[engine.value]+' 目前無法使用，可換別的引擎再按重試。'}
  upd(it);
 }
+
+/* ---------- AI polish (Chrome built-in Gemini Nano, English output only) ---------- */
+const hasLM='LanguageModel' in self;
+const LM_OPTS={expectedInputs:[{type:'text',languages:['en']}],expectedOutputs:[{type:'text',languages:['en']}]};
+const DEFAULT_INSTR='Rewrite the draft into polite, natural, and professional English suitable for an international medical conference. Keep the meaning exactly: do not add, remove, or soften anything. Keep all names, titles, numbers, and technical terms unchanged. Fix grammar and awkward machine-translation wording.';
+const aiOn=$('#aiOn'),aiInstr=$('#aiInstr');
+aiOn.checked=store.get('ai2','0')==='1';aiInstr.value=store.get('aiInstr',DEFAULT_INSTR);
+function setAI(msg,err){const el=$('#aiStat');el.textContent=msg;el.classList.toggle('err',!!err)}
+function sysPrompt(){
+ const en=LA().c==='en'?'a':LB().c==='en'?'b':'';
+ const terms=en?[...new Set(glossEntries().map(e=>e[en]))].slice(0,80):[];
+ return 'You polish live English subtitles at an international medical conference on sustainable healthcare.\n'+(aiInstr.value.trim()||DEFAULT_INSTR)+(terms.length?'\nUse these names and terms exactly as written: '+terms.join('; ')+'.':'')+'\nReply with the rewritten subtitle only, with no quotes, labels, or notes.';
+}
+let lmBase=null,lmKey='',lmPending=null,lmPendingKey='',lmFailed=false;
+function getLM(){
+ const key=sysPrompt();
+ if(lmBase&&lmKey===key)return Promise.resolve(lmBase);
+ if(lmPending&&lmPendingKey===key)return lmPending;
+ lmPendingKey=key;
+ const p=LanguageModel.create({...LM_OPTS,initialPrompts:[{role:'system',content:key}],monitor(m){m.addEventListener('downloadprogress',e=>setAI('正在下載 AI 模型 '+Math.round((e.loaded||0)*100)+'%，完成前先顯示一般翻譯。'))}});
+ lmPending=p;
+ p.then(sess=>{if(lmPendingKey!==key){try{sess.destroy()}catch(e){}return}const old=lmBase;lmBase=sess;lmKey=key;lmPending=null;lmFailed=false;if(old&&old!==sess){try{old.destroy()}catch(e){}}setAI('AI 潤飾已就緒。')},
+  e=>{if(lmPending===p)lmPending=null;if(e&&e.name==='NotAllowedError')setAI('請按一下「開始收音」或重新勾選，才能開始下載 AI 模型。',true);else{lmFailed=true;setAI('這台電腦目前無法使用 AI 潤飾（可能是規格不足），會直接顯示一般翻譯。',true)}});
+ return p;
+}
+function wantPolish(it){
+ if(!aiOn.checked||!hasLM||!it.tr||langOf(other(it.side)).c!=='en')return false;
+ if(!lmFailed&&(!lmBase||lmKey!==sysPrompt()))getLM().catch(()=>{});
+ return !!lmBase;
+}
+function settle(it){if(wantPolish(it)){it.st='polish';upd(it);enqueuePolish(it)}else{it.st='ok';upd(it)}}
+const pq=[];let polishing=false;
+function enqueuePolish(it){pq.push(it);while(pq.length>2){const old=pq.shift();if(old.st==='polish'){old.st='ok';upd(old)}}runPolish()}
+function cleanPolish(out,draft){
+ let s=String(out||'').trim().split('\n').map(x=>x.trim()).filter(Boolean)[0]||'';
+ s=s.replace(/^(subtitle|rewritten|revised|polished|output|final|english)\s*:\s*/i,'').replace(/^["“'](.*)["”']$/,'$1').trim();
+ if(!s||/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(s))return null;
+ if(s.length>draft.length*2+40||s.length<draft.length*0.4)return null;
+ return s;
+}
+async function runPolish(){
+ if(polishing)return;const it=pq.shift();if(!it)return;
+ if(it.st!=='polish'){runPolish();return}
+ polishing=true;const v=it.ver,draft=it.tr;
+ try{
+  const base=lmBase;if(!base)throw Error('no model');
+  const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),6000);
+  let out;
+  try{const sess=await base.clone({signal:ac.signal});try{out=await sess.prompt(draft,{signal:ac.signal})}finally{try{sess.destroy()}catch(e){}}}finally{clearTimeout(tm)}
+  out=cleanPolish(out,draft);
+  if(out&&v===it.ver&&it.st==='polish'){it.tr=out;it.polished=true;recordPolish(performance.now()-it.at)}
+ }catch(e){}
+ if(v===it.ver&&it.st==='polish'){it.st='ok';upd(it)}
+ polishing=false;runPolish();
+}
+function warmLM(){if(aiOn.checked&&hasLM&&!lmBase&&!lmFailed)getLM().catch(()=>{})}
+if(!hasLM){aiOn.disabled=true;setAI('這個瀏覽器沒有內建 AI（需要電腦版 Chrome 148 以上），會直接顯示一般翻譯。')}
+else{
+ try{LanguageModel.availability(LM_OPTS).then(a=>{
+  if(a==='available'){setAI(aiOn.checked?'AI 模型已下載，準備中…':'AI 模型已下載，勾選即可使用。');if(aiOn.checked)getLM().catch(()=>{})}
+  else if(a==='downloadable')setAI('第一次使用要先下載 AI 模型（約數 GB），勾選或按「開始收音」就會開始下載。請在會前完成。');
+  else if(a==='downloading')setAI('AI 模型下載中…');
+  else{lmFailed=true;setAI('這台電腦規格不足，無法使用 AI 潤飾，會直接顯示一般翻譯。',true)}
+ },()=>setAI('無法確認 AI 狀態。',true))}catch(e){setAI('無法確認 AI 狀態。',true)}
+}
+aiOn.addEventListener('change',()=>{store.set('ai2',aiOn.checked?'1':'0');if(aiOn.checked&&hasLM){lmFailed=false;getLM().catch(()=>{})}});
+aiInstr.addEventListener('input',()=>store.set('aiInstr',aiInstr.value));
+$('#aiReset').addEventListener('click',()=>{aiInstr.value=DEFAULT_INSTR;store.set('aiInstr',DEFAULT_INSTR);status('已恢復預設的潤飾指令。')});
 
 /* ---------- live (interim) translation while speaking ---------- */
 let liveBusy=false,liveTimer=0,liveLast=0;
@@ -358,7 +458,7 @@ async function runLive(){
  const text=it.src,side=it.side,at=it.at;
  if(it.done===text)return;
  liveBusy=true;liveLast=performance.now();
- try{const s=await run(order,text,side);if(live===it&&it.st==='live'){it.tr=s;it.done=text;recordLat(performance.now()-at);upd(it)}}catch(e){}
+ try{const s=await run(order,text,side,1500);if(live===it&&it.st==='live'){it.tr=s;it.done=text;recordLat(performance.now()-at);upd(it)}}catch(e){}
  liveBusy=false;if(live&&live.src!==live.done)scheduleLive();
 }
 
@@ -376,7 +476,7 @@ function onFinal(text){
  clearSample();
  if(!it){it={id:++seq,t:Date.now(),tr:'',ver:0,mode};items.push(it)}
  it.src=text;it.at=performance.now();it.st='wait';it.side=it.mode;
- if(it.done===text&&it.tr){it.st='ok';it.ver++;recordLat(performance.now()-it.at);upd(it)}else{upd(it);enqueue(it)}
+ if(it.done===text&&it.tr){it.ver++;it.polished=false;recordLat(performance.now()-it.at);settle(it)}else{upd(it);enqueue(it)}
 }
 function switchMode(side){
  if(mode===side)return;
@@ -416,7 +516,7 @@ function startRec(){
 function toggleMic(){
  if(!SR){status('這個瀏覽器不支援語音辨識。請用電腦或 Android 的 Chrome、Edge，iPhone 請用 Safari。也可以直接打字翻譯。',true);return}
  if(listening){listening=false;if(rec){try{rec.stop()}catch(e){}}renderLive();status('已停止收音。');return}
- warmBuiltin();clearSample();listening=true;restarts=[];startRec();
+ warmBuiltin();warmLM();clearSample();listening=true;restarts=[];startRec();
  status(`收音中：${dirName(mode)}，請講${langOf(mode).n}。`);
 }
 $('#mic').addEventListener('click',toggleMic);$('#subMic').addEventListener('click',toggleMic);
@@ -438,6 +538,17 @@ function langChange(which){
 langA.addEventListener('change',()=>langChange(langA));langB.addEventListener('change',()=>langChange(langB));
 $('#swap').addEventListener('click',()=>{const a=langA.value;langA.value=langB.value;langB.value=a;mode=other(mode);store.set('dir',mode);langChange(langA)});
 gloss.addEventListener('input',()=>store.set('gloss',gloss.value));
+$('#glossLoad').addEventListener('click',()=>{
+ const enFirst=LA().c==='en';const have=new Set(glossEntries().map(e=>(enFirst?e.b:e.a)+'='+(enFirst?e.a:e.b)));
+ const out=[];let n=0;
+ for(const g of EVENT_GLOSS){
+  const add=g.items.filter(([zh,en])=>!have.has(zh+'='+en)).map(([zh,en,one])=>one?(enFirst?null:zh+' => '+en):(enFirst?en+' = '+zh:zh+' = '+en)).filter(Boolean);
+  if(add.length){out.push('【'+g.h+'】',...add);n+=add.length}
+ }
+ if(!n){status('研討會詞彙已經在專有名詞表裡了。');return}
+ gloss.value=(gloss.value.trim()?gloss.value.trim()+'\n':'')+out.join('\n');store.set('gloss',gloss.value);
+ status(`已加入 ${n} 個研討會詞彙，可以直接修改或刪除。`);
+});
 email.addEventListener('input',()=>store.set('email',email.value.trim()));
 $('#liveFix').addEventListener('change',e=>store.set('live',e.target.checked?'1':'0'));
 $('#showSrc').addEventListener('change',e=>{store.set('src',e.target.checked?'1':'0');renderLive()});
