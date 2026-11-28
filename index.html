@@ -131,6 +131,8 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
     <h3>即時修正</h3>
     <label class="toggle"><input type="checkbox" id="liveFix">邊講邊翻譯，講完再修正</label>
     <p style="margin:6px 0 0">講話時譯文會跟著出現（顏色較淡），一句講完會用完整句子重翻一次，換成正式譯文。關掉的話，只在每句講完後才翻譯。</p>
+    <div class="row" style="margin-top:6px">講者不停頓時<select id="segMode" aria-label="講者不停頓時的處理方式"><option value="fast">速度優先</option><option value="bal">平衡（建議）</option><option value="acc">精準優先</option></select></div>
+    <p id="segNote" style="margin:0"></p>
     <label class="toggle" style="margin-top:6px"><input type="checkbox" id="showSrc">字幕模式也顯示正在辨識的原文</label>
    </div>
    <div class="panel">
@@ -463,14 +465,72 @@ async function runLive(){
 }
 
 /* ---------- speech recognition and automatic language switching ---------- */
+/* long-utterance segmentation: commit a stable front part when the speaker does not pause */
+const SEG={fast:{zh:14,en:8,mz:5,me:3},bal:{zh:28,en:15,mz:6,me:4}};
+const SEG_NOTE={fast:'中文約 14 字、英文約 8 個字（約 3 秒）就先定稿一段：字幕最即時、最穩定，但句子會被切開，譯文可能比較不通順。',bal:'中文約 28 字、英文約 15 個字（約 6 秒）定稿一段：兼顧速度和通順，講者不停頓也不會一直改。',acc:'等講者停頓才定稿：譯文最完整準確；但講者一直講不停頓時，最下面那句會越來越長、一直改，延遲也會變大。'};
+const segSel=$('#segMode');segSel.value=store.get('seg','bal');if(!SEG_NOTE[segSel.value])segSel.value='bal';
+function segNote(){$('#segNote').textContent=SEG_NOTE[segSel.value]}segNote();
+segSel.addEventListener('change',()=>{store.set('seg',segSel.value);segNote()});
+let uttDone='';
+const units=(t,cjk)=>cjk?t.replace(/\s+/g,'').length:t.trim().split(/\s+/).filter(Boolean).length;
+function stripPrefix(full,done){
+ if(!done)return full;
+ if(full.startsWith(done))return full.slice(done.length);
+ const key=done.slice(-6),i=full.indexOf(key);
+ if(key.length>=3&&i>=0&&i+key.length>=done.length*0.6)return full.slice(i+key.length);
+ return full.slice(Math.min(done.length,full.length));
+}
+function charIndexOfUnit(t,n,cjk){
+ if(cjk){let c=0;for(let i=0;i<t.length;i++){if(!/\s/.test(t[i])){c++;if(c===n)return i+1}}return t.length}
+ const re=/\S+/g;let m,c=0;while((m=re.exec(t))){c++;if(c===n)return m.index+m[0].length}return t.length;
+}
+function findCut(t,cjk,lim){
+ const lo=charIndexOfUnit(t,Math.max(1,Math.round(lim*0.55)),cjk),target=charIndexOfUnit(t,lim,cjk),hi=charIndexOfUnit(t,Math.round(lim*1.2),cjk);
+ const best=list=>{let b=-1;for(const c of list)if(c>=lo&&c<=hi&&(b<0||Math.abs(c-target)<Math.abs(b-target)))b=c;return b};
+ const scan=re=>{const out=[];let m;re.lastIndex=0;while((m=re.exec(t)))out.push(m.index+m[0].length*(re.after?1:0));return out};
+ let c;
+ if(cjk){
+  const punct=/[，。、？！；,.?!;]/g;punct.after=1;
+  const before=/(然後|所以|但是|可是|因為|而且|另外|如果|那麼|接下來|我們|這個|這些|就是|其實|也就是|包括|透過|同時)/g;
+  const after=/[的了呢嗎吧啊喔]/g;after.after=1;
+  c=best(scan(punct));if(c<0)c=best(scan(before));if(c<0)c=best(scan(after));if(c<0)c=target;
+  for(const e of glossEntries()){const term=mode==='A'?e.a:e.b;if(!term||term.length<2)continue;let i=t.indexOf(term);while(i>=0){if(i<c&&i+term.length>c){c=i>=lo?i:i+term.length}i=t.indexOf(term,i+1)}}
+ }else{
+  const punct=/[,.;:?!](?=\s)/g;punct.after=1;
+  const before=/\s(?=(and|but|so|because|which|that|when|where|while|if|then|or)\b)/gi;
+  c=best(scan(punct));if(c<0)c=best(scan(before));if(c<0)c=target;
+ }
+ return c;
+}
+function commitPiece(piece){
+ const it={id:++seq,t:Date.now(),src:piece,tr:'',st:'wait',ver:0,mode,side:mode,at:performance.now()};
+ const i=live?items.indexOf(live):-1;if(i>=0)items.splice(i,0,it);else items.push(it);
+ if(live){const li=feed.querySelector(`li[data-id="${live.id}"]`);if(li)li.before(mk(it));else upd(it)}else upd(it);
+ enqueue(it);
+}
 function onInterim(text){
  text=text.trim();if(!text)return;clearSample();
+ let tail=stripPrefix(text,uttDone);
+ const cfg=SEG[segSel.value],cjk=CJK(langOf(mode).c);
+ if(cfg){
+  const lim=cjk?cfg.zh:cfg.en,margin=cjk?cfg.mz:cfg.me;let guard=0;
+  while(units(tail,cjk)>=lim+margin&&guard++<6){
+   const cut=findCut(tail,cjk,lim);if(cut<=0||cut>=tail.length)break;
+   const piece=tail.slice(0,cut).trim();uttDone+=tail.slice(0,cut);tail=tail.slice(cut);
+   if(piece)commitPiece(piece);
+   if(live){live.tr='';live.done=''}
+  }
+ }
+ tail=tail.trim();
+ if(!tail){if(live){items=items.filter(x=>x!==live);const li=feed.querySelector(`li[data-id="${live.id}"]`);if(li)li.remove();live=null;renderLive()}return}
  if(!live){live={id:++seq,t:Date.now(),src:'',tr:'',st:'live',ver:0,mode};items.push(live)}
- live.src=text;live.at=performance.now();live.side=live.mode;
+ live.src=tail;live.at=performance.now();live.side=live.mode;
  upd(live);scheduleLive();
 }
-function onFinal(text){
+function onFinal(text,raw){
  text=String(text||'').trim();
+ if(!raw)text=stripPrefix(text,uttDone).trim();
+ uttDone='';
  let it=live;live=null;
  if(!text){if(it){items=items.filter(x=>x!==it);renderFeed();renderLive()}return}
  clearSample();
@@ -487,7 +547,8 @@ function switchMode(side){
 }
 function startRec(){
  if(rec){rec.onend=null;rec.onresult=null;try{rec.abort()}catch(e){}rec=null}
- if(live)onFinal(live.src);
+ if(live)onFinal(live.src,true);
+ uttDone='';
  const lang=langOf(mode),r=new SR();
  r.lang=lang.sr;r.continuous=true;r.interimResults=true;r.maxAlternatives=1;
  r.onresult=e=>{
@@ -503,7 +564,8 @@ function startRec(){
  };
  r.onend=()=>{
   if(rec!==r)return;
-  if(live)onFinal(live.src);
+  if(live)onFinal(live.src,true);
+  uttDone='';
   const now=Date.now();restarts=restarts.filter(x=>now-x<10000);
   if(listening&&restarts.length<8){restarts.push(now);try{r.start();return}catch(e){}}
   rec=null;if(listening){listening=false;status('收音中斷了，請再按一次「開始收音」。',true)}
