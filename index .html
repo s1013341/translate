@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>即時翻譯字幕</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm, exact, a working tool for meetings and talks; nothing decorative.
+   IDEA: the caption board of a conference interpreter booth.
+   PICTURE: a black caption board: the previous line dimmed, the live line large and settling as you speak.
+   COLOUR and TYPE: white, black, concrete planes; safety yellow only on the live mic. Hanken Grotesk + Noto Sans TC.
+   LAYOUT: modest title, board full width, controls under it, transcript beside settings, stacking on phones. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#ffffff,#1a1a19);--ink:light-dark(#111111,#ededea);--mute:light-dark(#5e5e5a,#a3a39e);
+ --plane:light-dark(#d8d8d4,#2c2c2a);--line:light-dark(#c9c9c4,#3a3a37);--card:light-dark(#f1f1ee,#232321);
+ --board:#0d0d0c;--bInk:#f4f4f1;--bMute:#9c9c96;--hi:#ffe600;--err:light-dark(#b3261e,#ff8a80);--cap:38px}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk","Noto Sans TC",system-ui,sans-serif;overflow-x:clip}
+.top{padding:16px max(4vw,16px);border-bottom:1px solid var(--line)}
+.top h1{font-size:28px;line-height:1.1;margin:0;font-weight:700;letter-spacing:-.01em}
+.top p{margin:4px 0 0;color:var(--mute);font-size:14px}
+.wrap{max-width:1240px;margin:0 auto;padding:20px max(4vw,16px) 0}
+.board{background:var(--board);color:var(--bInk);border-radius:18px;padding:56px clamp(20px,3vw,40px) clamp(20px,3vw,32px);height:clamp(270px,42vh,420px);display:flex;flex-direction:column;position:relative;overflow:hidden}
+.chip{position:absolute;top:18px;display:flex;gap:8px;align-items:center;font-size:14px;color:var(--bMute);white-space:nowrap}
+.chip.l{left:clamp(20px,3vw,40px)}.chip.r{right:clamp(20px,3vw,40px)}
+.dot{width:10px;height:10px;border-radius:50%;background:#55554f;flex:none}
+.on .dot{background:var(--hi);animation:pulse 1.6s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,230,0,.55)}50%{box-shadow:0 0 0 7px rgba(255,230,0,0)}}
+@media (prefers-reduced-motion:reduce){.on .dot{animation:none}}
+.lat.warn{color:#ffb347}
+@media(max-width:600px){#engT{display:none}}
+.bt{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;gap:18px;overflow:hidden;-webkit-mask-image:linear-gradient(transparent,#000 40px);mask-image:linear-gradient(transparent,#000 40px)}
+.roll{display:flex;flex-direction:column;gap:.55em;font-size:min(var(--cap),9vw);line-height:1.42;font-weight:500}
+.para{margin:0;text-wrap:pretty}
+.para .fix{color:#b9b9b3}
+.para.ph{color:var(--bMute);font-weight:400}
+.heard{margin:0;font-size:max(14px,calc(var(--cap)*.42));color:var(--bMute);font-style:italic;line-height:1.4}
+.ctrl{display:flex;flex-wrap:wrap;gap:12px 14px;align-items:flex-end;margin-top:16px}
+.field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute)}
+select,input,textarea,button{font:inherit;font-size:16px;color:inherit}
+select,input[type=text],input[type=email],textarea{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 12px;min-height:44px}
+.btn{min-height:44px;padding:0 18px;border-radius:999px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap}
+.btn:hover{border-color:var(--ink)}
+.btn.sq{width:44px;padding:0}.btn.sm{min-height:34px;padding:0 12px;font-size:14px}
+:is(.btn,select,input,textarea,.seg2 button):focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.icon{width:20px;height:20px;flex:none}
+.mic{background:var(--ink);color:var(--bg);border-color:var(--ink);min-height:52px;padding:0 24px;font-size:17px}
+.mic.on{background:var(--hi);color:#111;border-color:var(--hi)}
+.seg2{display:inline-flex;background:var(--plane);border-radius:999px;padding:4px;gap:2px}
+.seg2 button{border:0;background:transparent;border-radius:999px;min-height:44px;padding:0 18px;cursor:pointer;font-weight:500;font-size:15px;color:var(--ink);white-space:nowrap}
+.seg2 button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.seg2 button{font-size:16px}
+.push{margin-left:auto;display:flex;gap:10px;flex-wrap:wrap}
+.type{display:flex;gap:8px;margin-top:12px}.type input{flex:1}
+.status{min-height:22px;font-size:14px;color:var(--mute);margin:10px 0 0}.status.err{color:var(--err)}#sampleNote{margin-top:2px;min-height:0}
+.work{max-width:1240px;margin:0 auto;padding:16px max(4vw,16px) 48px;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:28px}
+@media(max-width:900px){.work{grid-template-columns:minmax(0,1fr)}}
+.fh{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px}
+h2{font-size:20px;margin:0}
+.acts{display:flex;gap:8px;flex-wrap:wrap}
+.feed{list-style:none;margin:0;padding:0;border-top:1px solid var(--line);max-height:62vh;overflow:auto}
+.feed li{display:grid;grid-template-columns:64px minmax(0,1fr) minmax(0,1fr);gap:16px;padding:12px 4px;border-bottom:1px solid var(--line)}
+.feed time{font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap;padding-top:2px}
+.feed .o{color:var(--mute)}.feed .t{font-weight:500}.feed .t.wait{color:var(--mute)}.feed .t.err{color:var(--err);font-weight:400}
+.feed li.empty{display:block;padding:28px 4px;color:var(--mute)}
+.tag{display:inline-block;font-size:12px;line-height:1;padding:4px 7px;border-radius:999px;background:var(--plane);color:var(--mute);margin-left:6px;vertical-align:2px;font-weight:500;font-style:normal;text-decoration:none}
+@media(max-width:600px){.feed li{grid-template-columns:minmax(0,1fr);gap:2px}.ctrl>.field{flex:1 1 40%}.push{margin-left:0;width:100%}.push .mic{flex:1}}
+.panel{background:var(--card);border-radius:14px;padding:16px 18px;margin-bottom:16px}
+.panel h3{font-size:16px;margin:0 0 4px}.panel p{font-size:14px;color:var(--mute);margin:0 0 10px}
+.panel select,.panel input[type=email]{width:100%}
+.kv{font-size:14px;margin:6px 0 0}.kv.err{color:var(--err)}
+.panel .field{margin-top:8px}.panel .field textarea{min-height:110px;font-size:15px}
+.toggle{display:flex;gap:10px;align-items:center;min-height:40px;cursor:pointer;font-size:15px}
+.toggle input{width:20px;height:20px;accent-color:var(--ink);flex:none}
+.row{display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:15px;min-height:44px}.row select{width:auto}
+textarea{width:100%;min-height:120px;resize:vertical;line-height:1.5}
+input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
+.sub{position:fixed;inset:0;background:#000;color:#fff;z-index:50;display:flex;flex-direction:column;padding:80px clamp(24px,5vw,80px) clamp(28px,6vh,72px);overflow:hidden}
+.sub .roll{font-size:min(calc(var(--cap)*1.3),10vw)}.sub .heard{font-size:max(16px,calc(var(--cap)*.55))}
+.bar{position:absolute;top:16px;right:16px;left:16px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.dk{background:#1f1f1e;color:#f4f4f1;border-color:#444}.dk.on{background:var(--hi);color:#111;border-color:var(--hi)}
+</style>
+</head>
+<body>
+<header class="top">
+ <h1>即時翻譯字幕</h1><p>開口說話就翻譯，邊講邊出字幕。免費、免登入，用瀏覽器就能開。</p>
+</header>
+
+<main>
+ <section class="wrap" aria-label="即時字幕">
+  <div class="board">
+   <span class="chip l" id="chip"><span class="dot"></span><span id="chipT">待命</span></span>
+   <span class="chip r"><span id="engT"></span><span class="lat" id="latT" title="從辨識出文字到譯文出現所花的時間（最近幾次平均）"></span></span>
+   <div class="bt"><div class="roll" id="bRoll" aria-live="polite"></div><p class="heard" id="bHeard" hidden></p></div>
+  </div>
+  <div class="ctrl">
+   <label class="field">語言 A<select id="langA"></select></label>
+   <button class="btn sq" id="swap" type="button" aria-label="對調語言"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14l-4-4M19 16H5l4 4" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+   <label class="field">語言 B<select id="langB"></select></label>
+   <div class="field"><span id="modeLbl">翻譯方向</span><div class="seg2" role="group" aria-labelledby="modeLbl"><button type="button" id="modeA" data-side="A"></button><button type="button" id="modeB" data-side="B"></button></div></div>
+   <div class="push">
+    <button class="btn" id="subOpen" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>字幕模式</button>
+    <button class="btn mic" id="mic" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span id="micT">開始收音</span></button>
+   </div>
+  </div>
+  <form class="type" id="typeForm" autocomplete="off">
+   <input type="text" id="typeIn" aria-label="輸入要翻譯的文字" placeholder="也可以輸入或貼上文字，按 Enter 翻譯（自動判斷語言）">
+   <button class="btn" type="submit">翻譯</button>
+  </form>
+  <p class="status" id="status" role="status">先選翻譯方向，再按「開始收音」。換人講另一種語言時，按一下另一個方向就好。</p>
+  <p class="status" id="sampleNote">目前顯示的是範例內容，開始收音或輸入文字後會自動清除。</p>
+ </section>
+
+ <div class="work">
+  <section aria-labelledby="fhT">
+   <div class="fh"><h2 id="fhT">逐字稿</h2>
+    <div class="acts">
+     <button class="btn sm" id="copy" type="button">複製全部</button>
+     <button class="btn sm" id="dl" type="button">下載 .txt</button>
+     <button class="btn sm" id="clear" type="button">清除</button>
+    </div>
+   </div>
+   <ol class="feed" id="feed"></ol>
+  </section>
+  <aside>
+   <div class="panel">
+    <h3>即時修正</h3>
+    <label class="toggle"><input type="checkbox" id="liveFix">邊講邊翻譯，講完再修正</label>
+    <p style="margin:6px 0 0">講話時譯文會跟著出現（顏色較淡），一句講完會用完整句子重翻一次，換成正式譯文。關掉的話，只在每句講完後才翻譯。</p>
+    <label class="toggle" style="margin-top:6px"><input type="checkbox" id="showSrc">字幕下方顯示正在辨識的原文</label>
+   </div>
+   <div class="panel">
+    <h3>AI 潤飾（中翻英）</h3>
+    <label class="toggle"><input type="checkbox" id="aiOn">講完一句後，用 Chrome 內建 AI 把英文潤飾得更自然、專業</label>
+    <p class="kv" id="aiStat"></p>
+    <label class="field">潤飾指令（英文，可自行修改）<textarea id="aiInstr" aria-label="AI 潤飾指令"></textarea></label>
+    <div class="acts" style="margin-top:8px"><button class="btn sm" id="aiReset" type="button">恢復預設指令</button></div>
+    <p style="margin:10px 0 0">邊講時先顯示一般翻譯，一句講完後大約 1～3 秒換成潤飾版，畫面上字變白就是定稿。只潤飾英文譯文，英翻中不受影響。需要電腦版 Chrome 148 以上、顯示卡記憶體超過 4 GB（或 16 GB 以上記憶體），並有 22 GB 可用空間。</p>
+   </div>
+   <div class="panel">
+    <h3>翻譯引擎</h3>
+    <select id="engine" aria-label="翻譯引擎">
+     <option value="auto">自動（建議）</option>
+     <option value="builtin">Chrome 內建（在本機翻譯）</option>
+     <option value="google">Google 翻譯（非官方免費介面）</option>
+     <option value="mymemory">MyMemory（每日免費額度）</option>
+    </select>
+    <p id="engNote" style="margin:8px 0 0"></p>
+   </div>
+   <div class="panel">
+    <h3>專有名詞表</h3>
+    <p>每行一組「語言 A = 語言 B」，翻譯前會先替換成你指定的譯法。寫成「A => B」代表只在 A 翻成 B 時替換。</p>
+    <textarea id="gloss" aria-label="專有名詞表" placeholder="國健署 = Health Promotion Administration&#10;慢性病 = chronic disease"></textarea>
+    <div class="acts" style="margin-top:8px"><button class="btn sm" id="glossLoad" type="button">載入 12/4 研討會詞彙</button></div>
+   </div>
+   <div class="panel">
+    <h3>字體大小</h3>
+    <input type="range" id="size" min="24" max="72" step="2" aria-label="字幕字體大小">
+   </div>
+   <div class="panel">
+    <h3>MyMemory 額度</h3>
+    <p>填一個 Email，免費額度從每天約 5,000 字提高到約 50,000 字（選填）。</p>
+    <input type="email" id="email" aria-label="MyMemory 聯絡 Email" placeholder="name@example.com">
+   </div>
+   <div class="panel">
+    <h3>隱私說明</h3>
+    <p style="margin:0">語音辨識由瀏覽器提供，Chrome 會把聲音送到 Google 辨識。翻譯選「Chrome 內建」時文字留在本機；選 Google 或 MyMemory 時，文字會送到該服務。逐字稿只存在這個分頁，關掉就沒了，記得先下載。</p>
+   </div>
+  </aside>
+ </div>
+</main>
+
+<div class="sub" id="sub" hidden role="dialog" aria-label="字幕模式">
+ <div class="bar">
+  <button class="btn sm dk" id="subDir" type="button"></button>
+  <button class="btn sm dk" id="subMic" type="button">開始收音</button>
+  <button class="btn sm dk" id="subMinus" type="button" aria-label="縮小字體">A−</button>
+  <button class="btn sm dk" id="subPlus" type="button" aria-label="放大字體">A+</button>
+  <button class="btn sm dk" id="subClose" type="button">關閉（Esc）</button>
+ </div>
+ <div class="bt"><div class="roll" id="sRoll"></div><p class="heard" id="sHeard" hidden></p></div>
+</div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+// code, name, speech-recognition, Google, Chrome Translator, MyMemory
+const LANGS=[
+ ['zh-TW','繁體中文','zh-TW','zh-TW','zh-Hant','zh-TW'],['en','English','en-US','en','en','en-US'],
+ ['ja','日本語','ja-JP','ja','ja','ja-JP'],['ko','한국어','ko-KR','ko','ko','ko-KR'],
+ ['vi','Tiếng Việt','vi-VN','vi','vi','vi-VN'],['id','Bahasa Indonesia','id-ID','id','id','id-ID'],
+ ['th','ไทย','th-TH','th','th','th-TH'],['zh-CN','简体中文','zh-CN','zh-CN','zh','zh-CN'],
+ ['es','Español','es-ES','es','es','es-ES'],['fr','Français','fr-FR','fr','fr','fr-FR'],['de','Deutsch','de-DE','de','de','de-DE']
+].map(([c,n,sr,gc,tc,mc])=>({c,n,sr,gc,tc,mc,s:{'zh-TW':'中','en':'英','ja':'日','ko':'韓','vi':'越','id':'印尼','th':'泰','zh-CN':'簡中','es':'西','fr':'法','de':'德'}[c]}));
+const L=c=>LANGS.find(x=>x.c===c)||LANGS[0];
+const store={get(k,d){try{const v=localStorage.getItem('lt.'+k);return v==null?d:v}catch(e){return d}},set(k,v){try{localStorage.setItem('lt.'+k,v)}catch(e){}}};
+const langA=$('#langA'),langB=$('#langB'),feed=$('#feed'),gloss=$('#gloss'),engine=$('#engine'),email=$('#email');
+const opts=LANGS.map(l=>`<option value="${l.c}">${l.n}</option>`).join('');
+langA.innerHTML=opts;langB.innerHTML=opts;
+langA.value=store.get('a','zh-TW');langB.value=store.get('b','en');
+if(langA.value===langB.value)langB.value=langA.value==='en'?'zh-TW':'en';
+gloss.value=store.get('gloss','');email.value=store.get('email','');engine.value=store.get('engine','auto');
+$('#liveFix').checked=store.get('live','1')==='1';$('#showSrc').checked=store.get('src','0')==='1';
+let cap=+store.get('size','38')||38;
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const hasBuiltin='Translator' in self;
+const ENG_NAME={builtin:'Chrome 內建',google:'Google 翻譯',mymemory:'MyMemory'};
+
+let items=[],seq=0,live=null,listening=false,rec=null,isSample=true,lastEng='',restarts=[];
+let mode=store.get('dir','A')==='B'?'B':'A';
+const dirName=s=>langOf(s).s+'翻'+langOf(other(s)).s;
+const t0=Date.now();
+items=[['A','大家好，今天先確認下個月活動的報名進度。','Hello everyone, let’s start by checking registration for next month’s event.'],['B','Could you share the latest numbers from the partner clinics?','可以分享合作診所的最新數據嗎？'],['A','目前有一百二十家診所回覆，預計月底前完成統計。','So far 120 clinics have replied, and we expect to finish the tally by the end of the month.']].map((s,i)=>({id:++seq,t:t0-(3-i)*41000,side:s[0],src:s[1],tr:s[2],st:'ok'}));
+
+const fmt=t=>new Date(t).toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+const LA=()=>L(langA.value),LB=()=>L(langB.value);
+const langOf=s=>s==='A'?LA():LB();
+const other=s=>s==='A'?'B':'A';
+function status(msg,err){const s=$('#status');s.textContent=msg;s.classList.toggle('err',!!err)}
+function setCap(v){cap=Math.max(20,Math.min(96,v));document.documentElement.style.setProperty('--cap',cap+'px');$('#size').value=cap;store.set('size',cap)}
+setCap(cap);
+
+/* ---------- language detection from the recognised text ---------- */
+const SC=c=>c.startsWith('zh')?'han':c==='ja'?'ja':c==='ko'?'hangul':c==='th'?'thai':'latin';
+function detect(t){
+ const n=re=>(t.match(re)||[]).length;
+ const s={han:n(/[㐀-鿿]/g),ja:n(/[぀-ヿ]/g),hangul:n(/[가-힯]/g),thai:n(/[฀-๿]/g)/2,latin:n(/[A-Za-zÀ-ɏḀ-ỿ]+/g)*1.5};
+ if(s.ja)s.ja+=s.han;
+ let best=null,bv=0,total=0;for(const k in s){total+=s[k];if(s[k]>bv){bv=s[k];best=k}}
+ const a=SC(langA.value),b=SC(langB.value);let side=null;
+ if(best&&a!==b){if(a===best)side='A';else if(b===best)side='B';else if(best==='han'){side=a==='ja'?'A':b==='ja'?'B':null}}
+ return {side,total};
+}
+
+/* ---------- transcript ---------- */
+function mk(it){const li=document.createElement('li');li.innerHTML='<time></time><div class="o"></div><div class="t"></div>';li.dataset.id=it.id;fill(li,it);return li}
+function tag(el,txt){const s=document.createElement('span');s.className='tag';s.textContent=txt;el.append(s)}
+function fill(li,it){
+ li.querySelector('time').textContent=fmt(it.t);
+ li.querySelector('.o').textContent=it.src;
+ const t=li.querySelector('.t');t.className='t'+(it.st==='err'?' err':it.st==='ok'?'':' wait');
+ t.textContent=it.st==='err'?it.err+' ':(it.tr||'翻譯中…');
+ if(it.st==='live')tag(t,'修正中');else if(it.st==='polish')tag(t,'AI 潤飾中');else if(it.st==='ok'&&it.polished)tag(t,'AI 潤飾');
+ if(it.st==='err'){const b=document.createElement('button');b.type='button';b.className='btn sm';b.textContent='重試';b.dataset.retry=it.id;t.append(b)}
+}
+let stick=true;
+feed.addEventListener('scroll',()=>{stick=feed.scrollHeight-feed.scrollTop-feed.clientHeight<48});
+function scrollFeed(force){if(force||stick)feed.scrollTop=feed.scrollHeight}
+function renderFeed(){if(!items.length)feed.innerHTML='<li class="empty">按「開始收音」或在上方輸入文字，逐字稿會出現在這裡。</li>';else feed.replaceChildren(...items.map(mk));scrollFeed(true)}
+function upd(it){const li=feed.querySelector(`li[data-id="${it.id}"]`);if(li)fill(li,it);else{const e=feed.querySelector('.empty');if(e)e.remove();feed.append(mk(it))}scrollFeed();renderLive()}
+feed.addEventListener('click',e=>{const id=e.target&&e.target.dataset&&e.target.dataset.retry;if(!id)return;const it=items.find(x=>String(x.id)===id);if(it){it.st='wait';upd(it);enqueue(it)}});
+
+/* ---------- caption board ---------- */
+const CJK=c=>c.startsWith('zh')||c==='ja';
+function renderRoll(el){
+ const vis=items.slice(-40),frag=document.createDocumentFragment();let p=null,prev=null;
+ for(const it of vis){
+  const txt=it.st==='err'?'':(it.tr||'');
+  if(!txt&&it.st!=='live'&&it.st!=='wait'&&it.st!=='run')continue;
+  if(!p||prev.side!==it.side||it.t-prev.t>15000){p=document.createElement('p');p.className='para';frag.append(p)}
+  else if(!CJK(langOf(other(it.side)).c))p.append(' ');
+  const sp=document.createElement('span');sp.textContent=txt||'…';if(it.st!=='ok')sp.className='fix';p.append(sp);prev=it;
+ }
+ if(!p){const ph=document.createElement('p');ph.className='para ph';ph.textContent='按「開始收音」直接講，翻譯會接續顯示在這裡';frag.append(ph)}
+ el.replaceChildren(frag);
+}
+function renderLive(){
+ const heard=$('#showSrc').checked&&live?live.src:'';
+ for(const k of ['b','s']){renderRoll($('#'+k+'Roll'));const h=$('#'+k+'Heard');h.hidden=!heard;h.textContent=heard}
+ $('#chipT').textContent=listening?'收音中 · '+dirName(mode):isSample?'範例':'待命';
+ $('#chip').classList.toggle('on',listening);
+ $('#engT').textContent=LA().n+' ↔ '+LB().n+(lastEng?' · '+ENG_NAME[lastEng]:'');
+ $('#mic').classList.toggle('on',listening);$('#micT').textContent=listening?'停止收音':'開始收音';
+ $('#subMic').classList.toggle('on',listening);$('#subMic').textContent=listening?'暫停收音':'開始收音';
+ for(const s of ['A','B']){const b=$('#mode'+s);b.textContent=dirName(s);b.setAttribute('aria-pressed',mode===s?'true':'false');b.title=langOf(s).n+' → '+langOf(other(s)).n}
+ $('#subDir').textContent='改成'+dirName(other(mode));
+}
+const lat=[];
+const plat=[],avgOf=a=>a.reduce((x,y)=>x+y,0)/a.length;
+function renderLat(){const el=$('#latT');let t='';if(lat.length){const m=avgOf(lat);t='延遲 '+(m/1000).toFixed(2)+' 秒';el.classList.toggle('warn',m>1000)}if(plat.length)t+=' · 潤飾 '+(avgOf(plat)/1000).toFixed(1)+' 秒';el.textContent=t}
+function recordLat(ms){lat.push(ms);if(lat.length>10)lat.shift();renderLat()}
+function recordPolish(ms){plat.push(ms);if(plat.length>10)plat.shift();renderLat()}
+function clearSample(){if(!isSample)return;isSample=false;items=[];$('#sampleNote').hidden=true;renderFeed();renderLive()}
+
+/* ---------- translation engines ---------- */
+const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+function glossEntries(){
+ const out=[];
+ for(const line of gloss.value.split('\n')){const i=line.indexOf('=');if(i<1)continue;const one=line[i+1]==='>';const a=line.slice(0,i).trim(),b=line.slice(i+(one?2:1)).trim();if(a&&b)out.push({a,b,one})}
+ return out;
+}
+const isLatin=w=>/^[\x00-\x7f\u00c0-\u024f]+$/.test(w);
+function applyGloss(text,side){
+ const map=new Map();
+ for(const e of glossEntries()){if(e.one&&side!=='A')continue;const [k,v]=side==='A'?[e.a,e.b]:[e.b,e.a];const key=k.toLowerCase();if(!map.has(key))map.set(key,v)}
+ if(!map.size)return text;
+ const keys=[...map.keys()].sort((x,y)=>y.length-x.length);
+ const re=new RegExp(keys.map(k=>isLatin(k)?'(?<![A-Za-z0-9])'+esc(k)+'(?![A-Za-z0-9])':esc(k)).join('|'),'gi');
+ return text.replace(re,m=>map.get(m.toLowerCase())??m);
+}
+const EVENT_GLOSS=[
+ {h:'講者與職稱',items:[['賴寧生院長','Superintendent Ning-Sheng Lai'],['賴寧生','Ning-Sheng Lai'],['賴俊良副院長','Deputy Superintendent Chun-Liang Lai'],['賴俊良','Chun-Liang Lai'],['林名男副執行長','Deputy Executive Director Ming-Nan Lin'],['林名男','Ming-Nan Lin'],['李玉珍顧問','Advisor YC Lee'],['李玉珍','YC Lee'],['顏采如博士','Dr Connie Gan'],['顏采如老師','Dr Connie Gan'],['顏采如','Connie Gan'],['Frances Mortimer醫師','Dr Frances Mortimer'],['Jeannie Tey醫師','Dr Jeannie Tey'],['永續長','Chief Sustainability Officer'],['集團永續負責人','Group Sustainability Lead'],['副執行長','Deputy Executive Director'],['副院長','Deputy Superintendent'],['院長','Superintendent'],['座長','session chair']]},
+ {h:'機構',items:[['大林慈濟醫院','Dalin Tzu Chi Hospital'],['大林慈濟','Dalin Tzu Chi'],['證嚴上人','Dharma Master Cheng Yen'],['慈濟','Tzu Chi'],['永續健康照護國際研討會','International Conference on Sustainable Healthcare'],['永續健康照護中心','Centre for Sustainable Healthcare'],['精實醫療中心','Lean Healthcare Center'],['衛生福利部','Ministry of Health and Welfare'],['衛福部','Ministry of Health and Welfare'],['醫院暨社會福利機構管理會','Hospital and Social Welfare Organizations Administration Commission'],['醫福會','Hospital and Social Welfare Organizations Administration Commission'],['國民健康署','Health Promotion Administration'],['國健署','Health Promotion Administration'],['陳篤生醫院','Tan Tock Seng Hospital'],['格里菲斯大學','Griffith University'],['英國國民保健署','NHS'],['無害醫療組織','Health Care Without Harm'],['永續辦公室','Sustainability Office']]},
+ {h:'永續醫療與臨床實踐（Mortimer、林名男）',items:[['永續臨床實踐四大原則','Four Principles of Sustainable Clinical Practice'],['永續臨床實踐原則','Principles of Sustainable Clinical Practice'],['永續臨床實踐','sustainable clinical practice'],['永續醫療品質改善教育訓練','Sustainable Healthcare Quality Improvement Training'],['永續健康照護','sustainable healthcare'],['永續價值','sustainable value'],['永續發展目標','Sustainable Development Goals'],['永續性','sustainability'],['永續','sustainable'],['臨床轉型','clinical transformation'],['品質改善','quality improvement'],['淨零','net zero'],['淨零','net-zero'],['碳足跡','carbon footprint'],['生命週期評估','life cycle assessment'],['病人賦能','patient empowerment'],['低碳替代方案','low-carbon alternatives'],['臨床人員','clinicians'],['第一線人員','front-line staff'],['第一線人員','frontline staff'],['預防醫學','preventive medicine'],['健康促進醫院','Health Promoting Hospitals'],['健康促進','health promotion'],['預防勝於治療','prevention is better than cure'],['蔬食','plant-based diet'],['素食','vegetarian diet'],['慢性病','chronic diseases'],['綠色醫院','green hospital'],['星球健康','planetary health']]},
+ {h:'醫療體系推動（Jeannie Tey）',items:[['共同效益','co-benefits'],['族群健康','population health'],['組織成熟度','organisational maturity'],['人力準備度','workforce readiness'],['能力建構','capability building'],['學習型系統','learning system'],['照護模式','models of care'],['永續加速工具','Sustainability Accelerator Tool']]},
+ {h:'精實醫療（李玉珍）',items:[['精實照護流程','lean care pathways'],['精實路徑','lean pathways'],['精實管理','lean management'],['精實醫療','lean healthcare'],['精實','Lean',1],['防錯','error-proofing'],['標準化作業','standard work'],['持續改善','continuous improvement'],['價值流','value stream'],['六標準差','Six Sigma'],['黑帶大師','Master Black Belt'],['三贏','triple win']]},
+ {h:'氣候韌性（顏采如）',items:[['氣候韌性醫療','climate-resilient healthcare'],['具氣候韌性','climate-resilient'],['氣候韌性','climate resilience'],['具韌性','resilient'],['韌性','resilience'],['氣候變遷','climate change'],['威脅倍增器','threat multiplier'],['整備','preparedness'],['調適','adaptation'],['脆弱度','vulnerability'],['氣候素養','climate literacy'],['醫療人力','health workforce'],['基層醫療','primary health care'],['基層醫療','primary care'],['住宿式長照機構','residential aged care'],['氣候智慧醫院','climate-smart hospital']]},
+ {h:'現場口語',items:[['各位貴賓','distinguished guests'],['各位先進','distinguished colleagues'],['各位同仁','dear colleagues'],['感恩大家','thank you all'],['感恩','grateful'],['掌聲鼓勵','a round of applause'],['大合照','group photo'],['茶敘','tea break'],['專題演講','keynote speech'],['綜合座談','panel discussion'],['提問時間','Q&A session'],['投影片','slides'],['投影片','slide'],['重點訊息','take-home messages'],['重點訊息','take-home message'],['容易達成的目標','low-hanging fruit']]}
+];
+const tCache=new Map(),ready=new Map();
+function getBuiltin(f,t){
+ const k=f.tc+'>'+t.tc;
+ if(!tCache.has(k)){
+  const p=Translator.create({sourceLanguage:f.tc,targetLanguage:t.tc,monitor(m){m.addEventListener('downloadprogress',e=>{const pc=Math.round((e.loaded||0)*100);status(pc<100?`第一次使用，正在下載離線翻譯模型 ${pc}%（下載完成前先用 Google 翻譯）`:'離線翻譯模型已就緒。')})}});
+  p.then(tr=>ready.set(k,tr),()=>tCache.delete(k));tCache.set(k,p);
+ }
+ return tCache.get(k);
+}
+function warmBuiltin(){if(hasBuiltin&&(engine.value==='auto'||engine.value==='builtin')){getBuiltin(LA(),LB()).catch(()=>{});getBuiltin(LB(),LA()).catch(()=>{})}}
+const decode=s=>{const ta=document.createElement('textarea');ta.innerHTML=s;return ta.value};
+const enc=new TextEncoder();
+function chunks(text,max){
+ const parts=text.split(/(?<=[。！？!?；;.,，、])/);const out=[];let cur='';
+ for(const p of parts){if(cur&&enc.encode(cur+p).length>max){out.push(cur);cur=''}cur+=p}
+ if(cur)out.push(cur);
+ return out.flatMap(c=>{if(enc.encode(c).length<=max)return[c];const r=[];for(let i=0;i<c.length;i+=140)r.push(c.slice(i,i+140));return r});
+}
+async function getJSON(u,ms){const ac=new AbortController();const tm=setTimeout(()=>ac.abort(),ms);try{const r=await fetch(u,{signal:ac.signal});if(!r.ok)throw Error('http '+r.status);return await r.json()}finally{clearTimeout(tm)}}
+const ENGINES={
+ async builtin(text,f,t){
+  if(!hasBuiltin)throw Error('unsupported');
+  let tr=ready.get(f.tc+'>'+t.tc);
+  if(!tr){if(engine.value!=='builtin'){getBuiltin(f,t).catch(()=>{});throw Error('not ready')}tr=await getBuiltin(f,t)}
+  return tr.translate(text);
+ },
+ async google(text,f,t){
+  const d=await getJSON(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${f.gc}&tl=${t.gc}&dt=t&q=${encodeURIComponent(text)}`,3000);
+  const s=(d&&d[0]||[]).map(x=>x&&x[0]||'').join('');if(!s)throw Error('empty');return s;
+ },
+ async mymemory(text,f,t){
+  const out=[];
+  for(const c of chunks(text,450)){
+   let u=`https://api.mymemory.translated.net/get?q=${encodeURIComponent(c)}&langpair=${f.mc}|${t.mc}`;
+   const em=email.value.trim();if(em)u+='&de='+encodeURIComponent(em);
+   const d=await getJSON(u,5000);const s=d&&d.responseData&&d.responseData.translatedText;
+   if(!s||/MYMEMORY WARNING|LIMIT/i.test(s)||(d.responseStatus&&+d.responseStatus!==200))throw Error('mymemory');
+   out.push(decode(s));
+  }
+  return out.join(' ');
+ }
+};
+const finalOrder=()=>engine.value!=='auto'?[engine.value]:hasBuiltin?['builtin','google','mymemory']:['google','mymemory'];
+const liveOrder=side=>engine.value==='mymemory'?[]:engine.value!=='auto'?[engine.value]:(ready.get(langOf(side).tc+'>'+langOf(other(side)).tc)?['builtin','google']:['google']);
+async function run(order,text,side){
+ const f=langOf(side),t=langOf(other(side)),src=applyGloss(text,side);
+ for(const e of order){try{const r=await ENGINES[e](src,f,t);const s=String(r||'').trim();if(s){lastEng=e;return s}}catch(err){}}
+ throw Error('fail');
+}
+
+/* ---------- final sentences: full, corrected translation ---------- */
+const q=[];let running=0;
+function enqueue(it){q.push(it);pump()}
+function pump(){while(running<3&&q.length){const it=q.shift();running++;translateFinal(it).finally(()=>{running--;pump()})}}
+async function translateFinal(it){
+ const v=++it.ver,src=it.src,start=it.at||performance.now();
+ it.st='run';upd(it);
+ try{const s=await run(finalOrder(),src,it.side);if(v!==it.ver)return;it.tr=s;it.polished=false;recordLat(performance.now()-start);settle(it);return}
+ catch(e){if(v!==it.ver)return;it.st='err';it.err=engine.value==='auto'?'翻譯失敗，請檢查網路後按重試。':ENG_NAME[engine.value]+' 目前無法使用，可換別的引擎再按重試。'}
+ upd(it);
+}
+
+/* ---------- AI polish (Chrome built-in Gemini Nano, English output only) ---------- */
+const hasLM='LanguageModel' in self;
+const LM_OPTS={expectedInputs:[{type:'text',languages:['en']}],expectedOutputs:[{type:'text',languages:['en']}]};
+const DEFAULT_INSTR='Rewrite the draft into polite, natural, and professional English suitable for an international medical conference. Keep the meaning exactly: do not add, remove, or soften anything. Keep all names, titles, numbers, and technical terms unchanged. Fix grammar and awkward machine-translation wording.';
+const aiOn=$('#aiOn'),aiInstr=$('#aiInstr');
+aiOn.checked=store.get('ai','1')==='1';aiInstr.value=store.get('aiInstr',DEFAULT_INSTR);
+function setAI(msg,err){const el=$('#aiStat');el.textContent=msg;el.classList.toggle('err',!!err)}
+function sysPrompt(){
+ const en=LA().c==='en'?'a':LB().c==='en'?'b':'';
+ const terms=en?[...new Set(glossEntries().map(e=>e[en]))].slice(0,80):[];
+ return 'You polish live English subtitles at an international medical conference on sustainable healthcare.\n'+(aiInstr.value.trim()||DEFAULT_INSTR)+(terms.length?'\nUse these names and terms exactly as written: '+terms.join('; ')+'.':'')+'\nReply with the rewritten subtitle only, with no quotes, labels, or notes.';
+}
+let lmBase=null,lmKey='',lmPending=null,lmPendingKey='',lmFailed=false;
+function getLM(){
+ const key=sysPrompt();
+ if(lmBase&&lmKey===key)return Promise.resolve(lmBase);
+ if(lmPending&&lmPendingKey===key)return lmPending;
+ lmPendingKey=key;
+ const p=LanguageModel.create({...LM_OPTS,initialPrompts:[{role:'system',content:key}],monitor(m){m.addEventListener('downloadprogress',e=>setAI('正在下載 AI 模型 '+Math.round((e.loaded||0)*100)+'%，完成前先顯示一般翻譯。'))}});
+ lmPending=p;
+ p.then(sess=>{if(lmPendingKey!==key){try{sess.destroy()}catch(e){}return}const old=lmBase;lmBase=sess;lmKey=key;lmPending=null;lmFailed=false;if(old&&old!==sess){try{old.destroy()}catch(e){}}setAI('AI 潤飾已就緒。')},
+  e=>{if(lmPending===p)lmPending=null;if(e&&e.name==='NotAllowedError')setAI('請按一下「開始收音」或重新勾選，才能開始下載 AI 模型。',true);else{lmFailed=true;setAI('這台電腦目前無法使用 AI 潤飾（可能是規格不足），會直接顯示一般翻譯。',true)}});
+ return p;
+}
+function wantPolish(it){
+ if(!aiOn.checked||!hasLM||!it.tr||langOf(other(it.side)).c!=='en')return false;
+ if(!lmFailed&&(!lmBase||lmKey!==sysPrompt()))getLM().catch(()=>{});
+ return !!lmBase;
+}
+function settle(it){if(wantPolish(it)){it.st='polish';upd(it);enqueuePolish(it)}else{it.st='ok';upd(it)}}
+const pq=[];let polishing=false;
+function enqueuePolish(it){pq.push(it);while(pq.length>2){const old=pq.shift();if(old.st==='polish'){old.st='ok';upd(old)}}runPolish()}
+function cleanPolish(out,draft){
+ let s=String(out||'').trim().split('\n').map(x=>x.trim()).filter(Boolean)[0]||'';
+ s=s.replace(/^(subtitle|rewritten|revised|polished|output|final|english)\s*:\s*/i,'').replace(/^["“'](.*)["”']$/,'$1').trim();
+ if(!s||/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(s))return null;
+ if(s.length>draft.length*2+40||s.length<draft.length*0.4)return null;
+ return s;
+}
+async function runPolish(){
+ if(polishing)return;const it=pq.shift();if(!it)return;
+ if(it.st!=='polish'){runPolish();return}
+ polishing=true;const v=it.ver,draft=it.tr;
+ try{
+  const base=lmBase;if(!base)throw Error('no model');
+  const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),6000);
+  let out;
+  try{const sess=await base.clone({signal:ac.signal});try{out=await sess.prompt(draft,{signal:ac.signal})}finally{try{sess.destroy()}catch(e){}}}finally{clearTimeout(tm)}
+  out=cleanPolish(out,draft);
+  if(out&&v===it.ver&&it.st==='polish'){it.tr=out;it.polished=true;recordPolish(performance.now()-it.at)}
+ }catch(e){}
+ if(v===it.ver&&it.st==='polish'){it.st='ok';upd(it)}
+ polishing=false;runPolish();
+}
+function warmLM(){if(aiOn.checked&&hasLM&&!lmBase&&!lmFailed)getLM().catch(()=>{})}
+if(!hasLM){aiOn.disabled=true;setAI('這個瀏覽器沒有內建 AI（需要電腦版 Chrome 148 以上），會直接顯示一般翻譯。')}
+else{
+ try{LanguageModel.availability(LM_OPTS).then(a=>{
+  if(a==='available'){setAI(aiOn.checked?'AI 模型已下載，準備中…':'AI 模型已下載，勾選即可使用。');if(aiOn.checked)getLM().catch(()=>{})}
+  else if(a==='downloadable')setAI('第一次使用要先下載 AI 模型（約數 GB），勾選或按「開始收音」就會開始下載。請在會前完成。');
+  else if(a==='downloading')setAI('AI 模型下載中…');
+  else{lmFailed=true;setAI('這台電腦規格不足，無法使用 AI 潤飾，會直接顯示一般翻譯。',true)}
+ },()=>setAI('無法確認 AI 狀態。',true))}catch(e){setAI('無法確認 AI 狀態。',true)}
+}
+aiOn.addEventListener('change',()=>{store.set('ai',aiOn.checked?'1':'0');if(aiOn.checked&&hasLM){lmFailed=false;getLM().catch(()=>{})}});
+aiInstr.addEventListener('input',()=>store.set('aiInstr',aiInstr.value));
+$('#aiReset').addEventListener('click',()=>{aiInstr.value=DEFAULT_INSTR;store.set('aiInstr',DEFAULT_INSTR);status('已恢復預設的潤飾指令。')});
+
+/* ---------- live (interim) translation while speaking ---------- */
+let liveBusy=false,liveTimer=0,liveLast=0;
+const liveGap=side=>liveOrder(side)[0]==='builtin'?0:350;
+function scheduleLive(){
+ if(!$('#liveFix').checked||!live||liveBusy)return;
+ const wait=liveGap(live.side)-(performance.now()-liveLast);
+ if(wait>0){if(!liveTimer)liveTimer=setTimeout(()=>{liveTimer=0;scheduleLive()},wait);return}
+ runLive();
+}
+async function runLive(){
+ const it=live;if(!it)return;const order=liveOrder(it.side);if(!order.length)return;
+ const text=it.src,side=it.side,at=it.at;
+ if(it.done===text)return;
+ liveBusy=true;liveLast=performance.now();
+ try{const s=await run(order,text,side);if(live===it&&it.st==='live'){it.tr=s;it.done=text;recordLat(performance.now()-at);upd(it)}}catch(e){}
+ liveBusy=false;if(live&&live.src!==live.done)scheduleLive();
+}
+
+/* ---------- speech recognition and automatic language switching ---------- */
+function onInterim(text){
+ text=text.trim();if(!text)return;clearSample();
+ if(!live){live={id:++seq,t:Date.now(),src:'',tr:'',st:'live',ver:0,mode};items.push(live)}
+ live.src=text;live.at=performance.now();live.side=live.mode;
+ upd(live);scheduleLive();
+}
+function onFinal(text){
+ text=String(text||'').trim();
+ let it=live;live=null;
+ if(!text){if(it){items=items.filter(x=>x!==it);renderFeed();renderLive()}return}
+ clearSample();
+ if(!it){it={id:++seq,t:Date.now(),tr:'',ver:0,mode};items.push(it)}
+ it.src=text;it.at=performance.now();it.st='wait';it.side=it.mode;
+ if(it.done===text&&it.tr){it.ver++;it.polished=false;recordLat(performance.now()-it.at);settle(it)}else{upd(it);enqueue(it)}
+}
+function switchMode(side){
+ if(mode===side)return;
+ mode=side;store.set('dir',mode);
+ status(`已切換為${dirName(mode)}（${langOf(mode).n} → ${langOf(other(mode)).n}）。`);
+ if(listening)startRec();
+ renderLive();
+}
+function startRec(){
+ if(rec){rec.onend=null;rec.onresult=null;try{rec.abort()}catch(e){}rec=null}
+ if(live)onFinal(live.src);
+ const lang=langOf(mode),r=new SR();
+ r.lang=lang.sr;r.continuous=true;r.interimResults=true;r.maxAlternatives=1;
+ r.onresult=e=>{
+  let interim='';
+  for(let i=e.resultIndex;i<e.results.length;i++){if(rec!==r)return;const x=e.results[i];if(x.isFinal)onFinal(x[0].transcript);else interim+=x[0].transcript}
+  if(interim&&rec===r)onInterim(interim);
+ };
+ r.onerror=e=>{
+  if(e.error==='not-allowed'||e.error==='service-not-allowed'){listening=false;status('沒有麥克風權限。請在網址列左邊的圖示允許麥克風，再按一次「開始收音」。',true)}
+  else if(e.error==='language-not-supported'){listening=false;status(`這個瀏覽器不支援用 ${lang.n} 辨識語音。`,true)}
+  else if(e.error==='network')status('語音辨識需要網路連線，請確認網路。',true);
+  else if(e.error==='audio-capture'){listening=false;status('找不到麥克風，請確認裝置已連接。',true)}
+ };
+ r.onend=()=>{
+  if(rec!==r)return;
+  if(live)onFinal(live.src);
+  const now=Date.now();restarts=restarts.filter(x=>now-x<10000);
+  if(listening&&restarts.length<8){restarts.push(now);try{r.start();return}catch(e){}}
+  rec=null;if(listening){listening=false;status('收音中斷了，請再按一次「開始收音」。',true)}
+  renderLive();
+ };
+ rec=r;
+ try{r.start()}catch(e){listening=false;rec=null;status('無法開始收音，請再試一次。',true)}
+ renderLive();
+}
+function toggleMic(){
+ if(!SR){status('這個瀏覽器不支援語音辨識。請用電腦或 Android 的 Chrome、Edge，iPhone 請用 Safari。也可以直接打字翻譯。',true);return}
+ if(listening){listening=false;if(rec){try{rec.stop()}catch(e){}}renderLive();status('已停止收音。');return}
+ warmBuiltin();warmLM();clearSample();listening=true;restarts=[];startRec();
+ status(`收音中：${dirName(mode)}，請講${langOf(mode).n}。`);
+}
+$('#mic').addEventListener('click',toggleMic);$('#subMic').addEventListener('click',toggleMic);
+for(const s of ['A','B'])$('#mode'+s).addEventListener('click',()=>switchMode(s));
+$('#subDir').addEventListener('click',()=>switchMode(other(mode)));
+
+/* ---------- other controls ---------- */
+$('#typeForm').addEventListener('submit',e=>{
+ e.preventDefault();const i=$('#typeIn');const v=i.value.trim();i.value='';if(!v)return;
+ warmBuiltin();clearSample();
+ const it={id:++seq,t:Date.now(),src:v,tr:'',st:'wait',ver:0,mode,side:detect(v).side||mode,at:performance.now()};
+ items.push(it);upd(it);enqueue(it);
+});
+function langChange(which){
+ if(langA.value===langB.value){const o=which===langA?langB:langA;o.value=LANGS.find(x=>x.c!==which.value).c}
+ store.set('a',langA.value);store.set('b',langB.value);
+ if(listening)startRec();renderLive();
+}
+langA.addEventListener('change',()=>langChange(langA));langB.addEventListener('change',()=>langChange(langB));
+$('#swap').addEventListener('click',()=>{const a=langA.value;langA.value=langB.value;langB.value=a;mode=other(mode);store.set('dir',mode);langChange(langA)});
+gloss.addEventListener('input',()=>store.set('gloss',gloss.value));
+$('#glossLoad').addEventListener('click',()=>{
+ const enFirst=LA().c==='en';const have=new Set(glossEntries().map(e=>(enFirst?e.b:e.a)+'='+(enFirst?e.a:e.b)));
+ const out=[];let n=0;
+ for(const g of EVENT_GLOSS){
+  const add=g.items.filter(([zh,en])=>!have.has(zh+'='+en)).map(([zh,en,one])=>one?(enFirst?null:zh+' => '+en):(enFirst?en+' = '+zh:zh+' = '+en)).filter(Boolean);
+  if(add.length){out.push('【'+g.h+'】',...add);n+=add.length}
+ }
+ if(!n){status('研討會詞彙已經在專有名詞表裡了。');return}
+ gloss.value=(gloss.value.trim()?gloss.value.trim()+'\n':'')+out.join('\n');store.set('gloss',gloss.value);
+ status(`已加入 ${n} 個研討會詞彙，可以直接修改或刪除。`);
+});
+email.addEventListener('input',()=>store.set('email',email.value.trim()));
+$('#liveFix').addEventListener('change',e=>store.set('live',e.target.checked?'1':'0'));
+$('#showSrc').addEventListener('change',e=>{store.set('src',e.target.checked?'1':'0');renderLive()});
+function engNote(){
+ const v=engine.value;
+ $('#engNote').textContent=v==='auto'?(hasBuiltin?'離線模型準備好後改用 Chrome 內建翻譯（最快、不限次數），在那之前用 Google，失敗時改用 MyMemory。':'這個瀏覽器沒有內建翻譯，會用 Google，失敗時改用 MyMemory。')
+  :v==='builtin'?(hasBuiltin?'在本機翻譯，最快、最隱私也不限次數；第一次會下載模型。':'這個瀏覽器沒有內建翻譯（需要電腦版 Chrome 138 以上），請改選其他引擎。')
+  :v==='google'?'品質好，但這是非官方的免費介面，邊講邊翻會頻繁送出請求，長時間使用可能被暫時限流。':'官方免費 API，有每日字數上限，所以不做邊講邊翻，只翻講完的句子。';
+}
+engine.addEventListener('change',()=>{store.set('engine',engine.value);engNote();warmBuiltin()});engNote();
+$('#size').addEventListener('input',e=>setCap(+e.target.value));
+$('#subMinus').addEventListener('click',()=>setCap(cap-4));$('#subPlus').addEventListener('click',()=>setCap(cap+4));
+
+function transcript(){
+ const d=new Date();
+ return `即時翻譯逐字稿　${d.toLocaleDateString('zh-TW')}\n語言：${LA().n} ↔ ${LB().n}\n\n`+items.filter(it=>it.st!=='live').map(it=>`[${fmt(it.t)}] ${it.src}\n           ${it.tr||''}`).join('\n\n')+'\n';
+}
+$('#copy').addEventListener('click',()=>{
+ if(!items.length){status('目前沒有內容可以複製。');return}
+ try{navigator.clipboard.writeText(transcript()).then(()=>status('已複製逐字稿。'),()=>status('無法複製，請改用下載。',true))}catch(e){status('無法複製，請改用下載。',true)}
+});
+$('#dl').addEventListener('click',()=>{
+ if(!items.length){status('目前沒有內容可以下載。');return}
+ const d=new Date(),p=n=>String(n).padStart(2,'0');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['﻿'+transcript()],{type:'text/plain;charset=utf-8'}));
+ a.download=`逐字稿_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.txt`;
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),2000);status('已下載逐字稿。');
+});
+let clearArm=0;
+$('#clear').addEventListener('click',e=>{
+ const b=e.currentTarget;
+ if(!clearArm){b.textContent='確定清除？';clearArm=setTimeout(()=>{clearArm=0;b.textContent='清除'},3000);return}
+ clearTimeout(clearArm);clearArm=0;b.textContent='清除';
+ isSample=false;$('#sampleNote').hidden=true;items=[];q.length=0;live=null;renderFeed();renderLive();status('已清除逐字稿。');
+});
+addEventListener('beforeunload',e=>{if(!isSample&&items.length){e.preventDefault();e.returnValue=''}});
+
+const sub=$('#sub');
+$('#subOpen').addEventListener('click',()=>{sub.hidden=false;renderLive();try{const p=sub.requestFullscreen&&sub.requestFullscreen();if(p&&p.catch)p.catch(()=>{})}catch(e){}$('#subClose').focus()});
+function closeSub(){sub.hidden=true;try{if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}catch(e){}}
+$('#subClose').addEventListener('click',closeSub);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!sub.hidden)closeSub()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&listening&&/iPhone|iPad|Android/i.test(navigator.userAgent))toggleMic()});
+
+if(!SR){$('#mic').hidden=true;$('#subMic').hidden=true;status('這個瀏覽器不支援語音辨識（請用 Chrome、Edge，iPhone 用 Safari），目前可以打字翻譯。',true)}
+renderFeed();renderLive();
+}
+</script>
+</body>
+</html>
