@@ -40,7 +40,10 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grote
 .line{margin:0;text-wrap:pretty}
 .line.fix{color:#b9b9b3}
 .line.err{color:var(--bMute);font-weight:400}
-.line.gap{margin-top:.55em}
+.pair{display:flex;flex-direction:column;gap:.08em}
+.pair.gap{margin-top:.55em}
+.orig{margin:0;font-size:.52em;line-height:1.4;color:var(--bMute);font-weight:400;text-wrap:pretty}
+.orig.live{font-style:italic;color:#c9c9c3}
 .line.ph{color:var(--bMute);font-weight:400}
 .heard{margin:0;font-size:max(14px,calc(var(--cap)*.42));color:var(--bMute);font-style:italic;line-height:1.4;height:2.8em;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;flex:none}
 .heard.off{visibility:hidden}
@@ -140,7 +143,7 @@ input[type=range]{width:100%;accent-color:var(--ink);min-height:32px}
     <p id="segNote" style="margin:0"></p>
     <div class="row" style="margin-top:6px">語音辨識<select id="srMode" aria-label="語音辨識方式"><option value="cloud">雲端（預設）</option><option value="local">本機（實驗）</option></select></div>
     <p id="srStat" style="margin:0"></p>
-    <label class="toggle" style="margin-top:6px"><input type="checkbox" id="showSrc">字幕模式也顯示正在辨識的原文</label>
+    <label class="toggle" style="margin-top:6px"><input type="checkbox" id="showSrc">每句譯文下方用小字顯示原文（中英對照）</label>
    </div>
    <div class="panel">
     <h3>AI 潤飾（中翻英，預設關閉）</h3>
@@ -218,7 +221,7 @@ langA.innerHTML=opts;langB.innerHTML=opts;
 langA.value=store.get('a','zh-TW');langB.value=store.get('b','en');
 if(langA.value===langB.value)langB.value=langA.value==='en'?'zh-TW':'en';
 gloss.value=store.get('gloss','');email.value=store.get('email','');engine.value=store.get('engine','auto');
-$('#liveFix').checked=store.get('live','1')==='1';$('#showSrc').checked=store.get('src','0')==='1';
+$('#liveFix').checked=store.get('live','1')==='1';$('#showSrc').checked=store.get('src2','1')==='1';
 let cap=+store.get('size','38')||38;
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const hasBuiltin='Translator' in self;
@@ -273,14 +276,17 @@ feed.addEventListener('click',e=>{const id=e.target&&e.target.dataset&&e.target.
 const CJK=c=>c.startsWith('zh')||c==='ja';
 function renderRoll(el){
  const vis=items.slice(-60),first=vis.length?vis[0].id:0,pruned=el._first!==undefined&&el._first!==first;el._first=first;
+ const showOrig=$('#showSrc').checked;
  const frag=document.createDocumentFragment();let prev=null,n=0;
  for(const it of vis){
   let txt=it.tr||'',cls='line';
   if(it.st==='err'){txt=it.src;cls+=' err'}
   else if(!txt){if(it.st==='live'||it.st==='wait'||it.st==='run')txt='…';else continue}
   if(it.st!=='ok'&&it.st!=='err')cls+=' fix';
-  if(prev&&(prev.side!==it.side||it.t-prev.t>15000))cls+=' gap';
-  const d=document.createElement('p');d.className=cls;d.textContent=txt;frag.append(d);prev=it;n++;
+  const blk=document.createElement('div');blk.className='pair'+(prev&&(prev.side!==it.side||it.t-prev.t>15000)?' gap':'');
+  const d=document.createElement('p');d.className=cls;d.textContent=txt;blk.append(d);
+  if(showOrig&&it.st!=='err'&&it.src){const o=document.createElement('p');o.className='orig'+(it.st==='live'?' live':'');o.textContent=it.src;blk.append(o)}
+  frag.append(blk);prev=it;n++;
  }
  if(!n){const ph=document.createElement('p');ph.className='line ph';ph.textContent='按「開始收音」直接講，翻譯會一句一句往下排';frag.append(ph)}
  el.replaceChildren(frag);
@@ -298,7 +304,7 @@ const vpObs=new ResizeObserver(()=>{for(const id of ['#bRoll','#sRoll'])placeRol
 for(const id of ['#bRoll','#sRoll'])vpObs.observe($(id).parentElement);
 function renderLive(){
  const cur=live?live.src:'';
- for(const k of ['b','s']){const h=$('#'+k+'Heard');h.hidden=!(k==='b'||$('#showSrc').checked);h.classList.toggle('off',!cur);h.textContent=cur||' ';renderRoll($('#'+k+'Roll'))}
+ for(const k of ['b','s']){$('#'+k+'Heard').hidden=true;renderRoll($('#'+k+'Roll'))}
  $('#chipT').textContent=listening?'收音中 · '+dirName(mode):isSample?'範例':'待命';
  $('#chip').classList.toggle('on',listening);
  $('#engT').textContent=LA().n+' ↔ '+LB().n+(lastEng?' · '+ENG_NAME[lastEng]:'');
@@ -741,7 +747,7 @@ $('#glossLoad').addEventListener('click',()=>{
 });
 email.addEventListener('input',()=>store.set('email',email.value.trim()));
 $('#liveFix').addEventListener('change',e=>store.set('live',e.target.checked?'1':'0'));
-$('#showSrc').addEventListener('change',e=>{store.set('src',e.target.checked?'1':'0');renderLive()});
+$('#showSrc').addEventListener('change',e=>{store.set('src2',e.target.checked?'1':'0');renderLive()});
 function engNote(){
  const v=engine.value;
  $('#engNote').textContent=v==='auto'?(hasBuiltin?'離線模型準備好後改用 Chrome 內建翻譯（最快、不限次數），在那之前用 Google，失敗時改用 MyMemory。':'這個瀏覽器沒有內建翻譯，會用 Google，失敗時改用 MyMemory。')
